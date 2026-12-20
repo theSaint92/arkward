@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions for the Arkward window. Only core defaults; nothing that touches the file system or network.",
+  "description": "Permissions for the Arkward window. Only core defaults plus dragging the window by its header; nothing that touches the file system or network.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "core:window:allow-start-dragging"]
 }

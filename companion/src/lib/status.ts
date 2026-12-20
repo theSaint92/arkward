@@ -45,6 +45,6 @@ export async function openLink(link: 'npcap' | 'site'): Promise<void> {
 }
 
 /** The panel's More menu: check for updates (or install a ready one), or quit. */
-export async function panelAction(action: 'update' | 'quit'): Promise<void> {
+export async function panelAction(action: 'update' | 'quit' | 'hide' | 'logs'): Promise<void> {
   if (isTauri()) await invoke('panel_action', { action });
 }

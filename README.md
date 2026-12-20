@@ -54,8 +54,10 @@ npm run tauri build    # target/release/arkward-companion.exe and the installer 
 ```
 
 The app starts in the tray (look for the boat icon). The icon is grey until Arkward is connected to
-LOA Logs and gold while it is; the tray menu and tooltip say the same. Click it to open the status
-panel above the tray; click anywhere else to close it. Quit from the tray menu or the panel's More menu.
+LOA Logs and gold while it is; the tray menu and tooltip say the same. Click it to open the Arkward
+window. It stays open like a normal window: drag it by its header, use **–** to minimise it back
+to the tray, or **✕** to quit (also in the tray menu). If something doesn't work, the window's More
+menu has **Open log folder**; the log holds only states and counters, no game data.
 
 ## Core development (any OS)
 

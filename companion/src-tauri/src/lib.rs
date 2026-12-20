@@ -9,12 +9,12 @@
 //! colour only while connected, menu text, tooltip) and any open window (event `status`).
 
 mod capture;
+mod log;
 mod updater;
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::image::Image;
@@ -22,7 +22,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl,
-    WebviewWindowBuilder, WindowEvent, Wry,
+    WebviewWindowBuilder, Wry,
 };
 
 const MAIN_WINDOW: &str = "main";
@@ -164,7 +164,6 @@ struct AppState {
     status_item: MenuItem<Wry>,
     icon_connected: Image<'static>,
     icon_idle: Image<'static>,
-    panel_closed_at: Mutex<Option<Instant>>,
 }
 
 /// The app icon in grey and a little faded: shown while not connected.
@@ -199,10 +198,15 @@ fn open_link(link: &str) {
         "site" => "https://arkward.lol",
         _ => return,
     };
+    open_in_explorer(url);
+}
+
+/// Opens a web address or a folder.
+fn open_in_explorer(target: impl AsRef<std::ffi::OsStr>) {
     #[cfg(windows)]
-    let _ = std::process::Command::new("explorer").arg(url).spawn();
+    let _ = std::process::Command::new("explorer").arg(target).spawn();
     #[cfg(not(windows))]
-    let _ = url;
+    let _ = target;
 }
 
 /// The panel's "More" menu: the same actions as the tray menu.
@@ -211,6 +215,17 @@ fn panel_action(app: AppHandle, action: &str) {
     match action {
         "update" => updater::menu_clicked(&app),
         "quit" => app.exit(0),
+        // Minimise to tray: hide the window; the app keeps running in the tray.
+        "hide" => {
+            if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
+                let _ = w.hide();
+            }
+        }
+        "logs" => {
+            if let Some(dir) = log::dir(&app) {
+                open_in_explorer(dir);
+            }
+        }
         _ => {}
     }
 }
@@ -230,7 +245,20 @@ fn apply(app: &AppHandle, event: capture::Event) {
     let state = app.state::<AppState>();
     let status = {
         let mut st = state.status.lock().unwrap();
+        match &event {
+            capture::Event::Diag(text) => {
+                log::line(text);
+                return;
+            }
+            capture::Event::Login(snap) => log::line(&format!(
+                "login read: {} completed steps, {} progress entries",
+                snap.completed.len(),
+                snap.progress.as_ref().map_or(0, |p| p.entries.len())
+            )),
+            other => log::line(&format!("{other:?}")),
+        }
         match event {
+            capture::Event::Diag(_) => unreachable!(),
             capture::Event::NpcapMissing => st.capture = CaptureState::Missing,
             capture::Event::CaptureFailed(r) => {
                 st.capture = CaptureState::Failed(r);
@@ -274,10 +302,6 @@ fn apply(app: &AppHandle, event: capture::Event) {
 const PANEL_WIDTH: f64 = 380.0;
 const PANEL_HEIGHT: f64 = 400.0;
 const PANEL_MARGIN: f64 = 12.0;
-/// How long to wait after the panel lost focus before checking whether it really lost it.
-const FOCUS_SETTLE: Duration = Duration::from_millis(150);
-/// A tray click this soon after the panel closed on losing focus is the same click: don't reopen.
-const REOPEN_GUARD: Duration = Duration::from_millis(400);
 
 /// Where the panel goes: next to the tray icon, inside the screen's work area (so above a bottom
 /// taskbar, below a top one).
@@ -312,21 +336,11 @@ fn panel_position(
     Some(PhysicalPosition::new(x, y))
 }
 
-/// Opens the panel next to the tray, or closes it if it's open (tray click toggles).
-fn toggle_panel(app: &AppHandle, tray_rect: Option<tauri::Rect>) {
-    if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
-        let _ = w.close();
-        return;
-    }
-    let closed_at = *app.state::<AppState>().panel_closed_at.lock().unwrap();
-    if closed_at.is_some_and(|t| t.elapsed() < REOPEN_GUARD) {
-        return;
-    }
-    let _ = open_panel(app, tray_rect);
-}
-
+/// Shows the window, bringing it to the front. The first time, it opens next to the tray; after
+/// that it stays wherever the user moved it.
 fn open_panel(app: &AppHandle, tray_rect: Option<tauri::Rect>) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        window.unminimize()?;
         window.show()?;
         window.set_focus()?;
         return Ok(());
@@ -337,8 +351,6 @@ fn open_panel(app: &AppHandle, tray_rect: Option<tauri::Rect>) -> tauri::Result<
         .resizable(false)
         .decorations(false)
         .shadow(true)
-        .skip_taskbar(true)
-        .always_on_top(true)
         .visible(false)
         .build()?;
     if let Some(pos) = window
@@ -351,32 +363,6 @@ fn open_panel(app: &AppHandle, tray_rect: Option<tauri::Rect>) -> tauri::Result<
     window.show()?;
     window.set_focus()?;
 
-    // Like other tray flyouts: clicking anywhere else closes it.
-    //
-    // On Windows a "lost focus" event can arrive right after the panel opens: before it
-    // was ever focused (the tray click keeps focus on the taskbar) or while focus moves
-    // into the web view inside the window. So only close once the panel has had focus,
-    // and only if it still doesn't have it a moment later.
-    let handle = app.clone();
-    let had_focus = Arc::new(AtomicBool::new(false));
-    window.on_window_event(move |event| match event {
-        WindowEvent::Focused(true) => had_focus.store(true, Ordering::Relaxed),
-        WindowEvent::Focused(false) if had_focus.load(Ordering::Relaxed) => {
-            let handle = handle.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(FOCUS_SETTLE);
-                let Some(w) = handle.get_webview_window(MAIN_WINDOW) else {
-                    return;
-                };
-                if !w.is_focused().unwrap_or(false) {
-                    *handle.state::<AppState>().panel_closed_at.lock().unwrap() =
-                        Some(Instant::now());
-                    let _ = w.close();
-                }
-            });
-        }
-        _ => {}
-    });
     Ok(())
 }
 
@@ -388,6 +374,13 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            if let Some(dir) = log::dir(app.handle()) {
+                log::init(&dir);
+            }
+            log::line(&format!(
+                "Arkward Companion {} started",
+                env!("CARGO_PKG_VERSION")
+            ));
             let port = arkward_core::ipc::DEFAULT_PORT;
             let initial = Status::new(port);
             let status = MenuItem::with_id(app, "status", &initial.label, false, None::<&str>)?;
@@ -422,7 +415,7 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        toggle_panel(tray.app_handle(), Some(rect));
+                        let _ = open_panel(tray.app_handle(), Some(rect));
                     }
                 })
                 .build(app)?;
@@ -432,7 +425,6 @@ pub fn run() {
                 status_item: status,
                 icon_connected,
                 icon_idle,
-                panel_closed_at: Mutex::new(None),
             });
             app.manage(updater::UpdateState::new(update));
             updater::spawn(app.handle().clone());

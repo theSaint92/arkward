@@ -87,6 +87,7 @@ async fn check(app: &AppHandle) {
     match result {
         Ok(Some((update, bytes))) => {
             let version = update.version.clone();
+            crate::log::line(&format!("update v{version} downloaded and verified"));
             *state.ready.lock().unwrap() = Some((update, bytes));
             let _ = state
                 .menu_item
@@ -129,6 +130,7 @@ fn install(app: &AppHandle) {
         return;
     };
     let _ = state.menu_item.set_text("Installing update…");
+    crate::log::line(&format!("installing update v{}", update.version));
     // On Windows this starts the installer and exits the app; the installer starts the new
     // version when it's done.
     if let Err(e) = update.install(&bytes) {
@@ -138,7 +140,7 @@ fn install(app: &AppHandle) {
 }
 
 fn log_error(e: &str) {
-    eprintln!("arkward updater: {e}");
+    crate::log::line(&format!("updater: {e}"));
 }
 
 async fn tokio_sleep(d: Duration) {

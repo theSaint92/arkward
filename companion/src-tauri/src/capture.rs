@@ -24,6 +24,18 @@ const READ_TIMEOUT_MS: i32 = 250;
 const STATE_INTERVAL: Duration = Duration::from_secs(2);
 /// The game counts as running while nineveh forwarded a game packet this recently.
 const GAME_IDLE: Duration = Duration::from_secs(120);
+/// How often to log capture counters (only when they changed).
+const DIAG_INTERVAL: Duration = Duration::from_secs(60);
+
+/// What the capture loop has seen, for the log.
+#[derive(Default, Clone, PartialEq, Eq)]
+struct Counters {
+    captured: u64,
+    segments: u64,
+    frames: u64,
+    game_packets: u64,
+    logins: u64,
+}
 
 /// Whether nineveh and LOA Logs are running, from the TCP table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +61,8 @@ pub enum Event {
     GameActive(bool),
     /// A character login's achievement list arrived.
     Login(Box<LoginSnapshot>),
+    /// A line for the log file only: what the capture saw, to diagnose a missed login.
+    Diag(String),
 }
 
 /// Starts the capture thread. `on_event` is called from that thread.
@@ -65,6 +79,10 @@ fn run(port: u16, on_event: &dyn Fn(Event)) {
             Err(npcap::OpenError::Missing) => on_event(Event::NpcapMissing),
             Err(npcap::OpenError::Failed(reason)) => on_event(Event::CaptureFailed(reason)),
             Ok(capture) => {
+                on_event(Event::Diag(format!(
+                    "capturing on the loopback adapter, link type {}",
+                    capture.link_type()
+                )));
                 on_event(Event::Capturing);
                 let reason = capture_loop(capture, port, on_event);
                 on_event(Event::CaptureFailed(reason));
@@ -79,6 +97,10 @@ trait PacketSource {
     fn link_type(&self) -> u32;
     /// The next frame, `Ok(None)` after the read timeout, `Err` when capturing stopped.
     fn next(&mut self) -> Result<Option<&[u8]>, String>;
+    /// Packets the capture driver received and dropped (buffer full), if it can tell.
+    fn drops(&self) -> Option<(u32, u32)> {
+        None
+    }
 }
 
 impl PacketSource for npcap::Capture {
@@ -87,6 +109,9 @@ impl PacketSource for npcap::Capture {
     }
     fn next(&mut self) -> Result<Option<&[u8]>, String> {
         npcap::Capture::next(self)
+    }
+    fn drops(&self) -> Option<(u32, u32)> {
+        npcap::Capture::stats(self)
     }
 }
 
@@ -102,20 +127,40 @@ fn capture_loop(mut capture: impl PacketSource, port: u16, on_event: &dyn Fn(Eve
     let mut last_state_check: Option<Instant> = None;
     let mut last_game_packet: Option<Instant> = None;
     let mut game_active = false;
+    let mut count = Counters::default();
+    let mut logged = Counters::default();
+    let mut last_diag = Instant::now();
+    let mut was_synced = false;
 
     loop {
         match capture.next() {
             Ok(Some(data)) => {
+                count.captured += 1;
                 if let Some(seg) = parse_frame(link_type, data) {
+                    count.segments += 1;
                     tap.push(&seg, &mut frames);
                 }
                 for payload in frames.drain(..) {
+                    count.frames += 1;
                     if ServerMessage::of(&payload) == Some(ServerMessage::PacketReceived) {
+                        count.game_packets += 1;
                         last_game_packet = Some(Instant::now());
                     }
                     if let Some(s) = collector.push(now_ms(), &payload) {
+                        count.logins += 1;
                         on_event(Event::Login(Box::new(s)));
                     }
+                }
+                if tap.synced() != was_synced {
+                    was_synced = tap.synced();
+                    on_event(Event::Diag(
+                        if was_synced {
+                            "stream: in sync"
+                        } else {
+                            "stream: lost sync"
+                        }
+                        .into(),
+                    ));
                 }
             }
             Ok(None) => {}
@@ -125,6 +170,7 @@ fn capture_loop(mut capture: impl PacketSource, port: u16, on_event: &dyn Fn(Eve
         if last_state_check.is_none_or(|t| t.elapsed() >= STATE_INTERVAL) {
             last_state_check = Some(Instant::now());
             if let Some(s) = collector.poll(now_ms()) {
+                count.logins += 1;
                 on_event(Event::Login(Box::new(s)));
             }
             let now = tcp_table::nineveh_state(port).unwrap_or(if tap.synced() {
@@ -134,6 +180,7 @@ fn capture_loop(mut capture: impl PacketSource, port: u16, on_event: &dyn Fn(Eve
             });
             if nineveh != Some(now) {
                 nineveh = Some(now);
+                on_event(Event::Diag(format!("nineveh: {now:?}")));
                 on_event(Event::Nineveh(now));
             }
             let active = now == Nineveh::LoaLogsConnected
@@ -142,6 +189,25 @@ fn capture_loop(mut capture: impl PacketSource, port: u16, on_event: &dyn Fn(Eve
                 game_active = active;
                 on_event(Event::GameActive(active));
             }
+        }
+
+        if last_diag.elapsed() >= DIAG_INTERVAL && count != logged {
+            last_diag = Instant::now();
+            logged = count.clone();
+            let drops = capture.drops().map_or(String::new(), |(r, d)| {
+                format!(", driver received {r} dropped {d}")
+            });
+            on_event(Event::Diag(format!(
+                "captured {} packets, {} TCP segments, {} nineveh messages ({} game packets), \
+                 {} logins, {} resyncs, in sync: {}{drops}",
+                count.captured,
+                count.segments,
+                count.frames,
+                count.game_packets,
+                count.logins,
+                tap.resyncs(),
+                tap.synced(),
+            )));
         }
     }
 }
@@ -173,6 +239,14 @@ mod npcap {
     }
 
     #[repr(C)]
+    #[derive(Default)]
+    struct PcapStat {
+        ps_recv: u32,
+        ps_drop: u32,
+        ps_ifdrop: u32,
+    }
+
+    #[repr(C)]
     struct PktHdr {
         ts_sec: c_long,
         ts_usec: c_long,
@@ -199,6 +273,7 @@ mod npcap {
         datalink: unsafe extern "C" fn(*mut Pcap) -> c_int,
         next_ex: unsafe extern "C" fn(*mut Pcap, *mut *mut PktHdr, *mut *const u8) -> c_int,
         close: unsafe extern "C" fn(*mut Pcap),
+        stats: unsafe extern "C" fn(*mut Pcap, *mut PcapStat) -> c_int,
     }
 
     pub enum OpenError {
@@ -250,6 +325,7 @@ mod npcap {
                 datalink: *lib.get(b"pcap_datalink\0")?,
                 next_ex: *lib.get(b"pcap_next_ex\0")?,
                 close: *lib.get(b"pcap_close\0")?,
+                stats: *lib.get(b"pcap_stats\0")?,
             })
         }
     }
@@ -374,6 +450,13 @@ mod npcap {
 
         pub fn link_type(&self) -> u32 {
             self.link_type
+        }
+
+        /// (received, dropped) packets, as the driver counts them.
+        pub fn stats(&self) -> Option<(u32, u32)> {
+            let mut st = PcapStat::default();
+            let ok = unsafe { (self.api.stats)(self.handle, &mut st) } == 0;
+            ok.then_some((st.ps_recv, st.ps_drop.saturating_add(st.ps_ifdrop)))
         }
 
         /// The next captured frame, `Ok(None)` after the read timeout. `Err` means capturing

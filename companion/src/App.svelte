@@ -46,22 +46,29 @@
     };
   });
 
-  function act(action: 'update' | 'quit') {
+  function act(action: 'update' | 'quit' | 'logs') {
     menuOpen = false;
     void panelAction(action);
   }
 </script>
 
 <main>
-  <header>
+  <!-- The header is the title bar: drag it to move the window. -->
+  <header data-tauri-drag-region>
     <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true">
       <path d="M5 20h22l-3.5 6h-15z" fill="#d9b45a" /><path d="M16 4v14H7z" fill="#e8cf8c" /><path
         d="M17 7l7 11h-7z"
         fill="#b8913f"
       />
     </svg>
-    <h1>Arkward Companion</h1>
-    <span class="chip"><span class="dot" style:background={chip.color}></span>{chip.text}</span>
+    <h1 data-tauri-drag-region>Arkward Companion</h1>
+    <span class="chip" data-tauri-drag-region><span class="dot" style:background={chip.color}></span>{chip.text}</span>
+    <button class="title" title="Minimise to tray" aria-label="Minimise to tray" onclick={() => panelAction('hide')}>
+      <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M1 6h10" stroke="currentColor" stroke-width="1.4" /></svg>
+    </button>
+    <button class="title close" title="Quit Arkward Companion" aria-label="Quit Arkward Companion" onclick={() => panelAction('quit')}>
+      <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 1.5l9 9M10.5 1.5l-9 9" stroke="currentColor" stroke-width="1.4" /></svg>
+    </button>
   </header>
 
   {#if error}
@@ -117,6 +124,7 @@
       {#if menuOpen}
         <div class="menu" role="menu">
           <button role="menuitem" onclick={() => act('update')}>Check for updates</button>
+          <button role="menuitem" onclick={() => act('logs')}>Open log folder</button>
           <button role="menuitem" onclick={() => act('quit')}>Quit Arkward Companion</button>
           <p>v{status?.app_version ?? ''} · only listens, never touches the game</p>
         </div>
@@ -127,7 +135,11 @@
 
 <style>
   main { height: 100%; padding: 16px; display: flex; flex-direction: column; gap: 14px; border: 1px solid var(--edge); }
-  header { display: flex; align-items: center; gap: 10px; }
+  header { display: flex; align-items: center; gap: 10px; margin: -16px -16px 0 -16px; padding: 12px 8px 0 16px; }
+  header > svg { pointer-events: none; }
+  .title { width: 30px; height: 28px; border: 0; border-radius: 4px; background: transparent; color: #b4b8be; display: grid; place-items: center; }
+  .title:hover { background: var(--card); color: #fff; }
+  .title.close:hover { background: #c42b1c; }
   h1 { flex: 1; min-width: 0; margin: 0; font-size: 15px; font-weight: 600; }
   h2 { margin: 0; font-size: 17px; font-weight: 700; line-height: 1.25; }
   p { margin: 0; }
