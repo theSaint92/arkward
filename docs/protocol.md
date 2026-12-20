@@ -47,9 +47,13 @@ Sent about one second after entering the world, in chunks of up to 1000 records.
 
 ```
 u16 count
-count × [ u32 achievement_id | u8 1 | u8 step | 6-byte packed date | 2 bytes 0 ]   (14 bytes)
+count × 14-byte record, fields in a patch-dependent order:
+    client 20261216_353:          [ u32 achievement_id | 6-byte packed date | 2 bytes 0 | u8 step | u8 1 ]
+    client 20261211_350 and before: [ u32 achievement_id | u8 1 | u8 step | 6-byte packed date | 2 bytes 0 ]
 1 unknown trailing byte (observed)
 ```
+
+Patches reorder the fields of a record (see [Field order](#field-order)).
 
 One record per **completed step**. Achievement ids are the same as lostarkcodex ids.
 
@@ -66,7 +70,9 @@ Time zone unknown so far.
 
 ```
 u16 count
-count × [ u32 achievement_id | u64 owner | u16 n | n × u32 values | u8 step ]
+count × entry, fields in a patch-dependent order:
+    client 20261216_353:          [ u8 step | u32 achievement_id | u16 n | n × u32 values | u64 owner ]
+    client 20261211_350 and before: [ u32 achievement_id | u64 owner | u16 n | n × u32 values | u8 step ]
 3-byte footer (observed: 00 00 01)
 ```
 
@@ -74,6 +80,14 @@ count × [ u32 achievement_id | u64 owner | u16 n | n × u32 values | u8 step ]
 - `values` has one counter per requirement of the step, in codex order (e.g. 5 skills to use 100 times:
   `[100, 100, 100, 0, 100]`). Finished requirements show exactly their target.
 - `owner` is the same in every entry: probably the roster id (unconfirmed). Achievements are per roster.
+
+### Field order
+
+The client update of 2026-12-16 (build 350 to 353) kept every field but changed their order in both
+messages. The parsers therefore try the known orders first (newest first), then every other order
+of the four fields. An unknown order only counts for a message with at least 16 records, because
+short unrelated messages can fit some order by chance. A new order that turns up this way should be
+added to the known lists in `achievements.rs`.
 
 ## 4. Detection
 

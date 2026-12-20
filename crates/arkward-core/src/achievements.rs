@@ -17,6 +17,10 @@ pub const COMPLETED_CHUNK_MAX: usize = 1000;
 pub const MAX_STEP: u8 = 10;
 /// Most counters seen on one progress entry is 6 (multi-requirement steps); leave headroom.
 pub const MAX_PROGRESS_VALUES: usize = 16;
+/// A field order not in the known lists only counts for a message with at least this many
+/// records: short messages from other systems can fit some order by chance (seen: 1-record
+/// messages of 40 bytes), a run of this many well-formed records can't.
+pub const MIN_RECORDS_UNKNOWN_ORDER: usize = 16;
 /// Unknown bytes allowed after the last record (observed: 1 for completed chunks, 3 for progress).
 pub const MAX_TRAILER: usize = 4;
 
@@ -71,13 +75,99 @@ fn u64_at(b: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(at..at + 8)?.try_into().ok()?))
 }
 
+/// The fields of a completed-step record. Their order changes with game patches, so the parser
+/// tries every order (see [`COMPLETED_ORDERS`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompletedField {
+    /// `u32`, never 0.
+    Id,
+    /// `u8`, always 1.
+    Marker,
+    /// `u8`, 1..=MAX_STEP.
+    Step,
+    /// 6-byte date followed by 2 zero bytes.
+    Date,
+}
+
+fn completed_field_len(f: CompletedField) -> usize {
+    match f {
+        CompletedField::Id => 4,
+        CompletedField::Marker | CompletedField::Step => 1,
+        CompletedField::Date => 8,
+    }
+}
+
+/// Orders seen so far, newest first. Any other order is tried after these.
+pub const COMPLETED_KNOWN: [[CompletedField; 4]; 2] = {
+    use CompletedField::*;
+    [
+        // Client 20261216_353.
+        [Id, Date, Step, Marker],
+        // Client 20261211_350 and earlier.
+        [Id, Marker, Step, Date],
+    ]
+};
+
+/// The fields of a progress entry; their order changes with patches like [`CompletedField`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgressField {
+    /// `u32`, never 0.
+    Id,
+    /// `u64`, the same in every entry.
+    Owner,
+    /// `u16 n` then `n × u32`, 1 <= n <= MAX_PROGRESS_VALUES.
+    Values,
+    /// `u8`, 1..=MAX_STEP.
+    Step,
+}
+
+/// Orders seen so far, newest first. Any other order is tried after these.
+pub const PROGRESS_KNOWN: [[ProgressField; 4]; 2] = {
+    use ProgressField::*;
+    [
+        // Client 20261216_353.
+        [Step, Id, Values, Owner],
+        // Client 20261211_350 and earlier.
+        [Id, Owner, Values, Step],
+    ]
+};
+
+/// All 24 orders of four fields, the known ones first.
+fn orders<T: Copy + PartialEq>(known: &[[T; 4]], fields: [T; 4]) -> Vec<[T; 4]> {
+    let mut out: Vec<[T; 4]> = known.to_vec();
+    for i in 0..4 * 4 * 4 * 4 {
+        let idx = [i / 64, i / 16 % 4, i / 4 % 4, i % 4];
+        let distinct = (0..4).all(|x| (x + 1..4).all(|y| idx[x] != idx[y]));
+        let order = idx.map(|k| fields[k]);
+        if distinct && !out.contains(&order) {
+            out.push(order);
+        }
+    }
+    out
+}
+
+/// Every field order the completed-steps parser tries, in the order it tries them.
+pub fn completed_orders() -> Vec<[CompletedField; 4]> {
+    use CompletedField::*;
+    orders(&COMPLETED_KNOWN, [Id, Marker, Step, Date])
+}
+
+/// Every field order the progress parser tries, in the order it tries them.
+pub fn progress_orders() -> Vec<[ProgressField; 4]> {
+    use ProgressField::*;
+    orders(&PROGRESS_KNOWN, [Id, Owner, Values, Step])
+}
+
 /// Parses a completed-steps chunk. `body` starts at the `u16` record count.
 ///
 /// ```text
 /// u16 count
-/// count × [ u32 achievement_id | u8 1 | u8 step | 6-byte date | 2 bytes 0 ]
+/// count × 14-byte record: u32 id, u8 1, u8 step, 6-byte date + 2 bytes 0, in a patch-dependent order
 /// up to MAX_TRAILER unknown bytes
 /// ```
+/// Tries the known field orders, then (for at least [`MIN_RECORDS_UNKNOWN_ORDER`] records) every
+/// other order, and returns the first under which all records are valid. If none fits, the error
+/// is the one from the newest known order.
 pub fn parse_completed_chunk(body: &[u8]) -> Result<Vec<CompletedStep>, ParseError> {
     let count = usize::from(u16_at(body, 0).ok_or(ParseError::TooShort)?);
     if count == 0 {
@@ -90,27 +180,58 @@ pub fn parse_completed_chunk(body: &[u8]) -> Result<Vec<CompletedStep>, ParseErr
     if body.len() < records_end || body.len() - records_end > MAX_TRAILER {
         return Err(ParseError::LengthMismatch);
     }
+    let records = &body[2..records_end];
+    let mut first_err = None;
+    let tries = if count >= MIN_RECORDS_UNKNOWN_ORDER {
+        24
+    } else {
+        COMPLETED_KNOWN.len()
+    };
+    for order in completed_orders().into_iter().take(tries) {
+        match parse_completed_records(records, count, order) {
+            Ok(steps) => return Ok(steps),
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    Err(first_err.expect("at least one order"))
+}
+
+/// Parses `count` records laid out in `order`.
+pub fn parse_completed_records(
+    records: &[u8],
+    count: usize,
+    order: [CompletedField; 4],
+) -> Result<Vec<CompletedStep>, ParseError> {
+    let mut offset = [0usize; 4];
+    let mut at = 0;
+    for f in order {
+        offset[f as usize] = at;
+        at += completed_field_len(f);
+    }
+    let [id_at, marker_at, step_at, date_at] = offset;
 
     let mut out = Vec::with_capacity(count);
-    let (records, rest) = body[2..records_end].as_chunks::<COMPLETED_RECORD_LEN>();
-    debug_assert!(rest.is_empty());
-    for (index, r) in records.iter().enumerate() {
+    let (chunks, _) = records.as_chunks::<COMPLETED_RECORD_LEN>();
+    for (index, r) in chunks.iter().take(count).enumerate() {
         let bad = |reason| ParseError::BadRecord { index, reason };
-        let achievement_id = u32::from_le_bytes([r[0], r[1], r[2], r[3]]);
+        let achievement_id = u32::from_le_bytes(r[id_at..id_at + 4].try_into().unwrap());
         if achievement_id == 0 {
             return Err(bad("zero achievement id"));
         }
-        if r[4] != 1 {
+        if r[marker_at] != 1 {
             return Err(bad("marker byte is not 1"));
         }
-        let step = r[5];
+        let step = r[step_at];
         if step == 0 || step > MAX_STEP {
             return Err(bad("step out of range"));
         }
-        if r[12] != 0 || r[13] != 0 {
+        if r[date_at + 6] != 0 || r[date_at + 7] != 0 {
             return Err(bad("padding is not zero"));
         }
-        let completed_at = GameDateTime::decode(&r[6..12]).ok_or(bad("invalid date"))?;
+        let completed_at =
+            GameDateTime::decode(&r[date_at..date_at + 6]).ok_or(bad("invalid date"))?;
         out.push(CompletedStep {
             achievement_id,
             step,
@@ -124,9 +245,10 @@ pub fn parse_completed_chunk(body: &[u8]) -> Result<Vec<CompletedStep>, ParseErr
 ///
 /// ```text
 /// u16 count
-/// count × [ u32 achievement_id | u64 owner | u16 n | n × u32 values | u8 step ]
+/// count × entry: u32 id, u64 owner, (u16 n, n × u32 values), u8 step, in a patch-dependent order
 /// up to MAX_TRAILER unknown bytes
 /// ```
+/// Tries every field order like [`parse_completed_chunk`].
 pub fn parse_progress(body: &[u8]) -> Result<ProgressList, ParseError> {
     let count = usize::from(u16_at(body, 0).ok_or(ParseError::TooShort)?);
     if count == 0 {
@@ -136,29 +258,66 @@ pub fn parse_progress(body: &[u8]) -> Result<ProgressList, ParseError> {
     if body.len() < 2 + count * 19 {
         return Err(ParseError::LengthMismatch);
     }
+    let mut first_err = None;
+    let tries = if count >= MIN_RECORDS_UNKNOWN_ORDER {
+        24
+    } else {
+        PROGRESS_KNOWN.len()
+    };
+    for order in progress_orders().into_iter().take(tries) {
+        match parse_progress_in(body, count, order) {
+            Ok(list) => return Ok(list),
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    Err(first_err.expect("at least one order"))
+}
 
+fn parse_progress_in(
+    body: &[u8],
+    count: usize,
+    order: [ProgressField; 4],
+) -> Result<ProgressList, ParseError> {
     let mut at = 2;
     let mut owner = None;
     let mut entries = Vec::with_capacity(count);
     for index in 0..count {
         let bad = |reason| ParseError::BadRecord { index, reason };
-        let achievement_id = u32_at(body, at).ok_or(ParseError::LengthMismatch)?;
-        let this_owner = u64_at(body, at + 4).ok_or(ParseError::LengthMismatch)?;
-        let n = usize::from(u16_at(body, at + 12).ok_or(ParseError::LengthMismatch)?);
-        at += 14;
+        let (mut achievement_id, mut this_owner, mut step) = (0, 0, 0);
+        let mut values = Vec::new();
+        for f in order {
+            match f {
+                ProgressField::Id => {
+                    achievement_id = u32_at(body, at).ok_or(ParseError::LengthMismatch)?;
+                    at += 4;
+                }
+                ProgressField::Owner => {
+                    this_owner = u64_at(body, at).ok_or(ParseError::LengthMismatch)?;
+                    at += 8;
+                }
+                ProgressField::Step => {
+                    step = *body.get(at).ok_or(ParseError::LengthMismatch)?;
+                    at += 1;
+                }
+                ProgressField::Values => {
+                    let n = usize::from(u16_at(body, at).ok_or(ParseError::LengthMismatch)?);
+                    at += 2;
+                    if n == 0 || n > MAX_PROGRESS_VALUES {
+                        return Err(bad("value count out of range"));
+                    }
+                    values.reserve(n);
+                    for _ in 0..n {
+                        values.push(u32_at(body, at).ok_or(ParseError::LengthMismatch)?);
+                        at += 4;
+                    }
+                }
+            }
+        }
         if achievement_id == 0 {
             return Err(bad("zero achievement id"));
         }
-        if n == 0 || n > MAX_PROGRESS_VALUES {
-            return Err(bad("value count out of range"));
-        }
-        let mut values = Vec::with_capacity(n);
-        for _ in 0..n {
-            values.push(u32_at(body, at).ok_or(ParseError::LengthMismatch)?);
-            at += 4;
-        }
-        let step = *body.get(at).ok_or(ParseError::LengthMismatch)?;
-        at += 1;
         if step == 0 || step > MAX_STEP {
             return Err(bad("step out of range"));
         }
@@ -188,31 +347,57 @@ pub fn parse_progress(body: &[u8]) -> Result<ProgressList, ParseError> {
 pub mod build {
     use super::*;
 
+    /// A completed-steps chunk in the newest known field order.
     pub fn completed_chunk(steps: &[CompletedStep], trailer: &[u8]) -> Vec<u8> {
+        completed_chunk_in(COMPLETED_KNOWN[0], steps, trailer)
+    }
+
+    pub fn completed_chunk_in(
+        order: [CompletedField; 4],
+        steps: &[CompletedStep],
+        trailer: &[u8],
+    ) -> Vec<u8> {
         let mut b = Vec::with_capacity(2 + steps.len() * COMPLETED_RECORD_LEN + trailer.len());
         b.extend_from_slice(&(steps.len() as u16).to_le_bytes());
         for s in steps {
-            b.extend_from_slice(&s.achievement_id.to_le_bytes());
-            b.push(1);
-            b.push(s.step);
-            b.extend_from_slice(&s.completed_at.encode());
-            b.extend_from_slice(&[0, 0]);
+            for f in order {
+                match f {
+                    CompletedField::Id => b.extend_from_slice(&s.achievement_id.to_le_bytes()),
+                    CompletedField::Marker => b.push(1),
+                    CompletedField::Step => b.push(s.step),
+                    CompletedField::Date => {
+                        b.extend_from_slice(&s.completed_at.encode());
+                        b.extend_from_slice(&[0, 0]);
+                    }
+                }
+            }
         }
         b.extend_from_slice(trailer);
         b
     }
 
+    /// A progress message in the newest known field order.
     pub fn progress(list: &ProgressList, trailer: &[u8]) -> Vec<u8> {
+        progress_in(PROGRESS_KNOWN[0], list, trailer)
+    }
+
+    pub fn progress_in(order: [ProgressField; 4], list: &ProgressList, trailer: &[u8]) -> Vec<u8> {
         let mut b = Vec::new();
         b.extend_from_slice(&(list.entries.len() as u16).to_le_bytes());
         for e in &list.entries {
-            b.extend_from_slice(&e.achievement_id.to_le_bytes());
-            b.extend_from_slice(&list.owner.to_le_bytes());
-            b.extend_from_slice(&(e.values.len() as u16).to_le_bytes());
-            for v in &e.values {
-                b.extend_from_slice(&v.to_le_bytes());
+            for f in order {
+                match f {
+                    ProgressField::Id => b.extend_from_slice(&e.achievement_id.to_le_bytes()),
+                    ProgressField::Owner => b.extend_from_slice(&list.owner.to_le_bytes()),
+                    ProgressField::Values => {
+                        b.extend_from_slice(&(e.values.len() as u16).to_le_bytes());
+                        for v in &e.values {
+                            b.extend_from_slice(&v.to_le_bytes());
+                        }
+                    }
+                    ProgressField::Step => b.push(e.step),
+                }
             }
-            b.push(e.step);
         }
         b.extend_from_slice(trailer);
         b
@@ -297,14 +482,14 @@ mod tests {
         assert_eq!(parse_completed_chunk(&b), Err(ParseError::LengthMismatch));
 
         let mut b = completed_chunk(&s, &[]);
-        b[2 + 4] = 2; // marker byte of record 0
+        b[2 + 13] = 2; // marker byte of record 0 (newest order: id, date, step, marker)
         assert!(matches!(
             parse_completed_chunk(&b),
             Err(ParseError::BadRecord { index: 0, .. })
         ));
 
         let mut b = completed_chunk(&s, &[]);
-        b[2 + 14 + 5] = 0; // step of record 1
+        b[2 + 14 + 12] = 0; // step of record 1
         assert!(matches!(
             parse_completed_chunk(&b),
             Err(ParseError::BadRecord { index: 1, .. })
@@ -324,8 +509,9 @@ mod tests {
     fn progress_rejects_mixed_owner_and_overrun() {
         let p = progress_list();
         let mut b = progress(&p, &[]);
-        // owner of the second entry starts after entry 1 (2 + 4 + 8 + 2 + 4 + 1) plus its id.
-        let second_owner = 2 + 19 + 4;
+        // Newest order is step, id, values, owner: the second entry's owner comes after entry 1
+        // (19 bytes), its step and id (5) and its 5 values (2 + 20).
+        let second_owner = 2 + 19 + 5 + 22;
         b[second_owner] ^= 1;
         assert_eq!(parse_progress(&b), Err(ParseError::MixedOwner));
 
@@ -334,5 +520,69 @@ mod tests {
         let mut b = progress(&p, &[]);
         b.pop();
         assert_eq!(parse_progress(&b), Err(ParseError::LengthMismatch));
+    }
+
+    #[test]
+    fn tries_every_field_order() {
+        assert_eq!(completed_orders().len(), 24);
+        assert_eq!(progress_orders().len(), 24);
+        // Enough records that unknown orders are tried too.
+        let s: Vec<CompletedStep> = (0..MIN_RECORDS_UNKNOWN_ORDER as u32)
+            .map(|i| CompletedStep {
+                achievement_id: 1_010_000 + i,
+                step: (i % 5 + 1) as u8,
+                completed_at: date(),
+            })
+            .collect();
+        let p = ProgressList {
+            owner: 4242,
+            entries: (0..MIN_RECORDS_UNKNOWN_ORDER as u32)
+                .map(|i| ProgressEntry {
+                    achievement_id: 4_020_000 + i,
+                    step: (i % 3 + 1) as u8,
+                    values: (0..i % 4 + 1).collect(),
+                })
+                .collect(),
+        };
+        for order in completed_orders() {
+            let b = completed_chunk_in(order, &s, &[0x07]);
+            assert_eq!(parse_completed_chunk(&b).unwrap(), s, "{order:?}");
+        }
+        for order in progress_orders() {
+            let b = progress_in(order, &p, &[0, 0, 1]);
+            assert_eq!(parse_progress(&b).unwrap(), p, "{order:?}");
+        }
+    }
+
+    #[test]
+    fn reads_both_known_client_layouts() {
+        // Record 0 of a real chunk, client 350 then 353: id 1010000, step 1, same date.
+        let old = "50690f00 0101 e68776ae9aac 0000";
+        let new = "50690f00 e68776ae9aac 0000 0101";
+        for rec in [old, new] {
+            let mut b = vec![1, 0];
+            b.extend(rec.split(' ').flat_map(|h| {
+                (0..h.len())
+                    .step_by(2)
+                    .map(move |i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+            }));
+            let steps = parse_completed_chunk(&b).unwrap();
+            assert_eq!((steps[0].achievement_id, steps[0].step), (1010000, 1));
+        }
+    }
+
+    #[test]
+    fn short_messages_only_match_known_orders() {
+        use CompletedField::*;
+        let unknown = [Date, Id, Marker, Step];
+        assert!(!COMPLETED_KNOWN.contains(&unknown));
+        let s = steps();
+        assert!(parse_completed_chunk(&completed_chunk_in(unknown, &s, &[])).is_err());
+        for order in COMPLETED_KNOWN {
+            assert_eq!(
+                parse_completed_chunk(&completed_chunk_in(order, &s, &[])).unwrap(),
+                s
+            );
+        }
     }
 }

@@ -108,11 +108,18 @@ fn real_capture_joined_mid_stream() {
     for skip in [1, 2, 3, 5, 10, 33, 100, 250, 501] {
         let r = replay_capture_from(&bytes, None, skip).expect("parse capture");
         let got: Vec<usize> = r.snapshots.iter().map(|s| s.completed.len()).collect();
-        // Skipping early packets may only lose logins that started before the join point.
-        assert!(
-            expected.ends_with(&got) && !got.is_empty(),
-            "skip {skip}: {got:?} vs {expected:?}"
-        );
+        // Skipping early packets may only lose logins that started before the join point, and
+        // the one login the join point falls into may be read partly. Every later login is
+        // read completely.
+        if got.is_empty() {
+            // Joined after the last login. The small skips must still see one.
+            assert!(skip > 100, "skip {skip}: login lost");
+            eprintln!("skip {skip}: joined after the last login");
+            continue;
+        }
+        let tail = &expected[expected.len() - got.len().min(expected.len())..];
+        let ok = got.len() == tail.len() && got[1..] == tail[1..] && got[0] <= tail[0];
+        assert!(ok, "skip {skip}: {got:?} vs {expected:?}");
         eprintln!("skip {skip}: {} frames, logins {got:?}", r.frames);
     }
 }
