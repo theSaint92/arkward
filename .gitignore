@@ -1,0 +1,20 @@
+# Rust
+/target/
+
+# Frontend
+/companion/node_modules/
+/companion/build/
+
+# Tauri generated files
+/companion/src-tauri/gen/
+
+# Never commit captures: they contain players' private game data.
+*.pcap
+*.pcapng
+fixtures-private/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

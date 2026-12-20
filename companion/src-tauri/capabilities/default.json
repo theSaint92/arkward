@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Permissions for the Arkward window. Only core defaults; nothing that touches the file system or network.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

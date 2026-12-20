@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Placeholder logo: a gold ark on a dark tile. Replace with the real logo later. -->
+  <rect width="512" height="512" rx="112" fill="#12141a"/>
+  <path d="M96 286h320l-46 92a40 40 0 0 1-36 22H178a40 40 0 0 1-36-22z" fill="#e0b65a"/>
+  <path d="M256 92v172" stroke="#e0b65a" stroke-width="28" stroke-linecap="round"/>
+  <path d="M272 112c64 26 96 74 104 142H272z" fill="#e8e9ee"/>
+  <path d="M240 136c-44 22-70 62-76 118h76z" fill="#9aa1b0"/>
+</svg>

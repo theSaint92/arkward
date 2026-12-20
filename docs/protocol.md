@@ -1,0 +1,74 @@
+# Arkward protocol notes
+
+What the Arkward app reads, and the layouts it relies on. The website's server-side decoder must
+follow the same layouts. Everything here comes from loopback captures of LOA Logs' `nineveh` process
+(December 2026) and was checked against the game.
+
+## 1. Source: nineveh IPC
+
+- `nineveh.exe` is LOA Logs' closed-source capture process. It decrypts game traffic and serves it on a
+  local TCP port. LOA Logs hard-codes `127.0.0.1:6971` and starts it with `--ipc-port 6971`.
+- Clients send a handshake listing which packets they want, as `notify` (copies) or `modify` (packets
+  held until the client answers). **Arkward only ever uses `notify`, with an empty `modify` list.**
+- The handshake's byte format is **not known yet**: no capture includes a client's first message.
+  Capture it by starting Wireshark (loopback, `tcp.port == 6971`) *before* starting LOA Logs.
+
+### Framing
+
+```
+u32 LE length | payload (length bytes)
+```
+
+The payload starts with nineveh's own header (connection id, direction, ...; not decoded yet),
+followed by the game packet. In captured messages the game packet's record count started at byte 21.
+Arkward does not depend on that offset: see [Detection](#4-detection).
+
+## 2. Completed steps (sent at character login)
+
+Sent about one second after entering the world, in chunks of up to 1000 records. A chunk with fewer than
+1000 records is the last one.
+
+```
+u16 count
+count × [ u32 achievement_id | u8 1 | u8 step | 6-byte packed date | 2 bytes 0 ]   (14 bytes)
+1 unknown trailing byte (observed)
+```
+
+One record per **completed step**. Achievement ids are the same as lostarkcodex ids.
+
+### Packed date
+
+```
+u16 LE: year (low 12 bits) | month (high 4 bits)
+u32 LE: day (bits 0-4) | hour (5-9) | minute (10-15) | second (16-21) | millisecond (22-31)
+```
+
+Time zone unknown so far.
+
+## 3. Progress counters (sent just before the completed steps)
+
+```
+u16 count
+count × [ u32 achievement_id | u64 owner | u16 n | n × u32 values | u8 step ]
+3-byte footer (observed: 00 00 01)
+```
+
+- One entry per **step not completed yet**. Later steps repeat the same counter.
+- `values` has one counter per requirement of the step, in codex order (e.g. 5 skills to use 100 times:
+  `[100, 100, 100, 0, 100]`). Finished requirements show exactly their target.
+- `owner` is the same in every entry: probably the roster id (unconfirmed). Achievements are per roster.
+
+## 4. Detection
+
+Packet type numbers are reshuffled every major patch, so Arkward finds these messages **by shape**: for
+each offset in the first 64 bytes of a payload it tries the strict parsers above, and accepts the payload
+only if every record is well-formed and the records consume the payload exactly (up to 4 trailing bytes).
+See `crates/arkward-core/src/detect.rs`. On real captures this finds exactly the 5 achievement messages
+among 1500+ others, with no false matches.
+
+## 5. Upload (planned)
+
+One upload per character login: the raw payloads of the matching messages, exactly as nineveh delivered
+them, gzipped (about 25 KB), plus capture time and client version. The server decodes and stores them.
+Endpoints under `/api/client/v1/` on arkward.lol: `pair/start`, `pair/poll`, `config`, `sync`, `update`.
+Not implemented yet.

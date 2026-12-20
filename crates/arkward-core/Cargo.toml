@@ -1,0 +1,25 @@
+[package]
+name = "arkward-core"
+description = "Platform-independent core of the Arkward companion app: nineveh IPC framing and achievement message detection."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+# Offline replay of pcapng captures (development and tests only, never used by the shipped app).
+replay = ["dep:serde_json"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", optional = true }
+thiserror = "2"
+
+[dev-dependencies]
+serde_json = "1"
+
+[[bin]]
+name = "arkward-replay"
+path = "src/bin/arkward-replay.rs"
+required-features = ["replay"]

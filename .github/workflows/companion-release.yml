@@ -1,0 +1,91 @@
+# Builds Arkward Companion on Windows and attaches it to a GitHub release.
+#
+# Release: bump "version" in companion/src-tauri/tauri.conf.json (and the workspace Cargo.toml),
+# then push a tag `companion-v<version>`, e.g. `companion-v0.1.0`. The release is created as a
+# DRAFT: check it on GitHub, then press "Publish". Only published releases count for the
+# stable download links:
+#   https://github.com/<owner>/arkward/releases/latest/download/arkward-companion-setup.exe
+#
+# Test build without a release: run this workflow by hand (Actions tab → Run workflow);
+# the files are then attached to the run as an artifact.
+
+name: Companion release
+
+on:
+  push:
+    tags: ["companion-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: companion-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: companion/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check that the tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}" -replace '^companion-v', ''
+          $version = (Get-Content companion/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($tag -ne $version) { throw "Tag version $tag does not match tauri.conf.json version $version" }
+
+      - name: Test the core
+        run: cargo test -p arkward-core --features replay
+
+      - name: Install frontend dependencies
+        working-directory: companion
+        run: npm ci
+
+      - name: Build app and installer
+        working-directory: companion
+        run: npm run tauri build
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force dist | Out-Null
+
+          # Installer, under a fixed name so the "latest" link never changes.
+          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          if (-not $setup) { throw "NSIS installer not found" }
+          Copy-Item $setup.FullName dist/arkward-companion-setup.exe
+
+          Get-FileHash dist/* -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content dist/SHA256SUMS.txt -Encoding ascii
+          Get-Content dist/SHA256SUMS.txt
+
+      - name: Upload build artifact (manual runs)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: arkward-companion
+          path: dist/*
+
+      - name: Create draft release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          draft: true
+          name: Arkward Companion ${{ github.ref_name }}
+          files: dist/*
+          generate_release_notes: true
