@@ -7,6 +7,7 @@
   --muted: #9aa1b0;
   --accent: #e0b65a;
   --warn: #e39b4f;
+  --ok: #5ec98a;
   font: 15px/1.5 'Segoe UI', system-ui, sans-serif;
 }
 * { box-sizing: border-box; }

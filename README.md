@@ -10,8 +10,8 @@ so you never tick achievements by hand.
 **Read-only by design:** Arkward Companion never touches the game process and never changes, delays or drops
 game packets. It only receives copies of a few message types from nineveh on your own PC.
 
-> Status: early development (milestone 1). The tray app, status window and the achievement
-> detection core work; the live nineveh connection and syncing are not implemented yet.
+> Status: early development (milestone 2). The tray app connects to nineveh and reads your
+> achievement list at character login; uploading to arkward.lol is not implemented yet.
 
 ## Download
 
@@ -46,8 +46,9 @@ npm run tauri dev      # run with hot reload
 npm run tauri build    # target/release/arkward-companion.exe and the installer in target/release/bundle/nsis/
 ```
 
-The app starts in the tray (look for the gold boat icon). Click it to open the status window; closing
-the window keeps Arkward running. Quit from the tray menu.
+The app starts in the tray (look for the boat icon). The icon is grey until Arkward is connected to
+LOA Logs and gold while it is; the tray menu and tooltip say the same. Click it to open the status
+window; closing the window keeps Arkward running. Quit from the tray menu.
 
 ## Core development (any OS)
 
@@ -73,11 +74,18 @@ See the top of `crates/arkward-core/tests/capture.rs` for the `expect.json` form
 
 ## Releasing the companion
 
-1. Bump `version` in `companion/src-tauri/tauri.conf.json` and in the workspace `Cargo.toml`.
+1. Bump `version` in `companion/src-tauri/Cargo.toml` (the only place the app version is set).
 2. Push a tag `companion-v<version>`, e.g. `git tag companion-v0.1.0 && git push origin companion-v0.1.0`.
 3. GitHub Actions (`.github/workflows/companion-release.yml`) builds on Windows and creates a **draft**
-   release with `arkward-companion-setup.exe` and `SHA256SUMS.txt`.
-4. Check the draft on GitHub and press **Publish**. The download link above then points to it.
+   release with `arkward-companion-setup.exe`, its updater signature, `latest.json` and `SHA256SUMS.txt`.
+4. Check the draft on GitHub and press **Publish**. The download link above then points to it, and
+   installed apps pick the update up from the release's `latest.json` within a few hours (or at
+   their next start).
+
+The build is signed for the auto-updater with a private key kept outside the repo, given to GitHub
+Actions as the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+Installed apps only accept updates signed with that key; if it's lost, existing installs can't
+be updated any more.
 
 To test a build without releasing, run the workflow by hand from the Actions tab; the files are attached
 to the run.

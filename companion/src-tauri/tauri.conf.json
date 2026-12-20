@@ -2,7 +2,6 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Arkward Companion",
   "mainBinaryName": "arkward-companion",
-  "version": "0.1.0",
   "identifier": "lol.arkward.companion",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -30,6 +29,18 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser"
+      }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdCRDEwQjlFQUZDNUFBMkIKUldRcnFzV3ZuZ3ZSZThJaGhJd09hVzRub0g0RTRZRGRVdVh5QnZTYlZsaVBEMHFFUEdHcUR2TmEK",
+      "endpoints": [
+        "https://github.com/theSaint92/arkward/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

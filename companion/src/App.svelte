@@ -1,19 +1,34 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { getStatus, type Status } from './lib/status';
+  import { getStatus, onStatus, type Status } from './lib/status';
 
   let status = $state<Status | null>(null);
   let error = $state<string | null>(null);
   let loaded = $state(false);
 
-  onMount(async () => {
-    try {
-      status = await getStatus();
-    } catch (e) {
-      error = String(e);
-    } finally {
-      loaded = true;
-    }
+  const fmt = new Intl.NumberFormat();
+  const time = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+  onMount(() => {
+    let stop: (() => void) | undefined;
+    let gone = false;
+    (async () => {
+      try {
+        // Subscribe first so no change between the two calls is missed.
+        const unlisten = await onStatus((s) => (status = s));
+        if (gone) unlisten();
+        else stop = unlisten;
+        status = await getStatus();
+      } catch (e) {
+        error = String(e);
+      } finally {
+        loaded = true;
+      }
+    })();
+    return () => {
+      gone = true;
+      stop?.();
+    };
   });
 </script>
 
@@ -23,6 +38,13 @@
     {#if status}<span class="version">v{status.app_version}</span>{/if}
   </header>
 
+  {#if status?.update_ready}
+    <p class="update">
+      Update to v{status.update_ready} is ready. It installs automatically once the game is closed, or now from the
+      tray menu ("Restart to update").
+    </p>
+  {/if}
+
   <section class="card">
     <h2>Sync status</h2>
     {#if !loaded}
@@ -30,11 +52,16 @@
     {:else if error}
       <p class="warn">Couldn't read the status: {error}</p>
     {:else if status}
-      <p class="state"><span class="dot"></span>{status.label}</p>
-      <p class="muted">
-        Arkward reads your achievements from LOA Logs when you log in to a character. Start LOA Logs before the game
-        (it listens on port {status.nineveh_port}).
-      </p>
+      <p class="state {status.state}"><span class="dot"></span>{status.label}</p>
+      <p class="muted">{status.detail}</p>
+      {#if status.last_sync}
+        <dl class="sync">
+          <div><dt>Completed steps</dt><dd>{fmt.format(status.last_sync.completed_steps)}</dd></div>
+          <div><dt>Achievements</dt><dd>{fmt.format(status.last_sync.achievements)}</dd></div>
+          <div><dt>In progress</dt><dd>{fmt.format(status.last_sync.in_progress)}</dd></div>
+        </dl>
+        <p class="muted">Last read {time.format(new Date(status.last_sync.at_ms))}. Uploading comes with pairing.</p>
+      {/if}
     {:else}
       <p class="muted">Running in a browser: the tray app status is only available inside Arkward Companion.</p>
     {/if}
@@ -58,8 +85,16 @@
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
   .card p { margin: 6px 0 0; }
   .state { display: flex; align-items: center; gap: 8px; font-weight: 600; }
-  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--warn); flex: none; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
+  .state.connected .dot { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 25%, transparent); }
+  .state.refused .dot { background: var(--warn); }
+  .sync { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0 0; }
+  .sync div { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .sync dt { color: var(--muted); font-size: 12px; }
+  .sync dd { margin: 2px 0 0; font-size: 18px; font-weight: 600; }
   .muted { color: var(--muted); font-size: 13px; }
   .warn { color: var(--warn); }
   footer { text-align: center; }
+  .update { margin: 0; padding: 10px 14px; border-radius: 10px; font-size: 13px;
+    background: color-mix(in srgb, var(--accent) 14%, var(--panel)); border: 1px solid var(--accent); }
 </style>

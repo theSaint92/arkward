@@ -1,6 +1,6 @@
 # Builds Arkward Companion on Windows and attaches it to a GitHub release.
 #
-# Release: bump "version" in companion/src-tauri/tauri.conf.json (and the workspace Cargo.toml),
+# Release: bump "version" in companion/src-tauri/Cargo.toml,
 # then push a tag `companion-v<version>`, e.g. `companion-v0.1.0`. The release is created as a
 # DRAFT: check it on GitHub, then press "Publish". Only published releases count for the
 # stable download links:
@@ -8,6 +8,11 @@
 #
 # Test build without a release: run this workflow by hand (Actions tab → Run workflow);
 # the files are then attached to the run as an artifact.
+#
+# Auto-update: installed apps read latest.json from the newest *published* release, so publishing
+# the draft is what rolls an update out. The build is signed with the updater key from the
+# repository secrets TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD; the matching
+# public key is in tauri.conf.json. Never commit the private key.
 
 name: Companion release
 
@@ -44,8 +49,8 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}" -replace '^companion-v', ''
-          $version = (Get-Content companion/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          if ($tag -ne $version) { throw "Tag version $tag does not match tauri.conf.json version $version" }
+          $version = ((cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq "arkward-companion").version
+          if ($tag -ne $version) { throw "Tag version $tag does not match the app version $version in companion/src-tauri/Cargo.toml" }
 
       - name: Test the core
         run: cargo test -p arkward-core --features replay
@@ -54,8 +59,18 @@ jobs:
         working-directory: companion
         run: npm ci
 
+      - name: Check that the signing key is set
+        shell: pwsh
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if (-not $env:KEY) { throw "Repository secret TAURI_SIGNING_PRIVATE_KEY is missing (Settings → Secrets and variables → Actions)" }
+
       - name: Build app and installer
         working-directory: companion
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri build
 
       - name: Package
@@ -68,6 +83,28 @@ jobs:
           $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
           if (-not $setup) { throw "NSIS installer not found" }
           Copy-Item $setup.FullName dist/arkward-companion-setup.exe
+          $sig = "$($setup.FullName).sig"
+          if (-not (Test-Path $sig)) { throw "Updater signature $sig not found" }
+          Copy-Item $sig dist/arkward-companion-setup.exe.sig
+
+          # Update manifest for installed apps. It points at this release's own installer, so an
+          # older latest.json keeps working after the next release.
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $version = ((cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq "arkward-companion").version
+            $manifest = [ordered]@{
+              version   = $version
+              notes     = "https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}"
+              pub_date  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+              platforms = [ordered]@{
+                "windows-x86_64" = [ordered]@{
+                  signature = (Get-Content $sig -Raw).Trim()
+                  url       = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/arkward-companion-setup.exe"
+                }
+              }
+            }
+            $manifest | ConvertTo-Json -Depth 5 | Set-Content dist/latest.json -Encoding utf8NoBOM
+            Get-Content dist/latest.json
+          }
 
           Get-FileHash dist/* -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |

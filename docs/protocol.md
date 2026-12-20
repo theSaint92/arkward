@@ -10,8 +10,21 @@ follow the same layouts. Everything here comes from loopback captures of LOA Log
   local TCP port. LOA Logs hard-codes `127.0.0.1:6971` and starts it with `--ipc-port 6971`.
 - Clients send a handshake listing which packets they want, as `notify` (copies) or `modify` (packets
   held until the client answers). **Arkward only ever uses `notify`, with an empty `modify` list.**
-- The handshake's byte format is **not known yet**: no capture includes a client's first message.
-  Capture it by starting Wireshark (loopback, `tcp.port == 6971`) *before* starting LOA Logs.
+- Handshake, from a capture of LOA Logs starting (it asks to hold three packet types):
+
+  ```
+  LOA Logs:  00 | 01 00 | 00 | 03 00 | 1f 18  b3 75  17 c0
+             tag  notify  modify count  three u16 LE opcodes, sorted
+             Handshake all  include
+  Arkward:   00 | 01 00 | 00 | 00 00                         (modify: none)
+  nineveh:   00            HandshakeAck
+             01 00         Connected, no game connections
+  ```
+
+  Server message tags: `00` HandshakeAck, `01` Connected, `02` NewConnection, `03` ConnectionClosed,
+  `04` PacketReceived (the tag order matches LOA Logs' `IPCServerToClientMessage` handling). If the
+  reading of the handshake were wrong, Arkward's message would be malformed and nineveh would refuse
+  it: it can't become a non-empty `modify` list.
 
 ### Framing
 
