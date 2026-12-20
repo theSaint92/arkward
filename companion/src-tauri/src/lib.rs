@@ -12,7 +12,8 @@ mod capture;
 mod updater;
 
 use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -273,6 +274,8 @@ fn apply(app: &AppHandle, event: capture::Event) {
 const PANEL_WIDTH: f64 = 380.0;
 const PANEL_HEIGHT: f64 = 400.0;
 const PANEL_MARGIN: f64 = 12.0;
+/// How long to wait after the panel lost focus before checking whether it really lost it.
+const FOCUS_SETTLE: Duration = Duration::from_millis(150);
 /// A tray click this soon after the panel closed on losing focus is the same click: don't reopen.
 const REOPEN_GUARD: Duration = Duration::from_millis(400);
 
@@ -349,14 +352,30 @@ fn open_panel(app: &AppHandle, tray_rect: Option<tauri::Rect>) -> tauri::Result<
     window.set_focus()?;
 
     // Like other tray flyouts: clicking anywhere else closes it.
+    //
+    // On Windows a "lost focus" event can arrive right after the panel opens: before it
+    // was ever focused (the tray click keeps focus on the taskbar) or while focus moves
+    // into the web view inside the window. So only close once the panel has had focus,
+    // and only if it still doesn't have it a moment later.
     let handle = app.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::Focused(false) = event {
-            *handle.state::<AppState>().panel_closed_at.lock().unwrap() = Some(Instant::now());
-            if let Some(w) = handle.get_webview_window(MAIN_WINDOW) {
-                let _ = w.close();
-            }
+    let had_focus = Arc::new(AtomicBool::new(false));
+    window.on_window_event(move |event| match event {
+        WindowEvent::Focused(true) => had_focus.store(true, Ordering::Relaxed),
+        WindowEvent::Focused(false) if had_focus.load(Ordering::Relaxed) => {
+            let handle = handle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(FOCUS_SETTLE);
+                let Some(w) = handle.get_webview_window(MAIN_WINDOW) else {
+                    return;
+                };
+                if !w.is_focused().unwrap_or(false) {
+                    *handle.state::<AppState>().panel_closed_at.lock().unwrap() =
+                        Some(Instant::now());
+                    let _ = w.close();
+                }
+            });
         }
+        _ => {}
     });
     Ok(())
 }
