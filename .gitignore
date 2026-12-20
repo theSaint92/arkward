@@ -18,3 +18,9 @@ fixtures-private/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local secrets (database password, OAuth secrets)
+.env
+
+# Server data (raw uploads)
+/data/

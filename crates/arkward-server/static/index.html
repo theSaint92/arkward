@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arkward</title>
+<link rel="icon" href="/boat.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+<header><img src="/boat.svg" width="32" height="32" alt=""><h1>Arkward</h1></header>
+
+<section class="card" id="out" hidden>
+<h2>Lost Ark achievements, read by the Arkward Companion</h2>
+<p class="muted" id="notice"></p>
+<p><a class="button" href="/api/auth/discord/login">Log in with Discord</a></p>
+</section>
+
+<section id="in" hidden>
+<div class="card">
+<header style="margin:0"><img class="avatar" id="avatar" alt="" hidden><h1 id="name" style="font-size:18px"></h1><button class="quiet" id="logout">Log out</button></header>
+</div>
+<div class="card">
+<h2>Your PCs</h2>
+<p class="muted">PCs running Arkward Companion that may upload to your account. Removing one disconnects it at once.</p>
+<ul id="devices"></ul>
+</div>
+</section>
+</main>
+<script>
+{
+const $ = id => document.getElementById(id);
+const notices = { cancelled: 'Login was cancelled.', failed: 'Login failed. Please try again.' };
+const login = new URLSearchParams(location.search).get('login');
+
+async function load() {
+  const me = await fetch('/api/me');
+  if (me.status === 401) {
+    $('notice').textContent = notices[login] || 'Log in to see your rosters and the PCs connected to your account.';
+    $('out').hidden = false;
+    return;
+  }
+  const m = await me.json();
+  $('name').textContent = m.name;
+  if (m.avatar) { $('avatar').src = m.avatar; $('avatar').hidden = false; }
+  $('in').hidden = false;
+  const d = await (await fetch('/api/devices')).json();
+  const ul = $('devices');
+  ul.replaceChildren();
+  if (!d.devices.length) {
+    const li = document.createElement('li');
+    li.className = 'muted';
+    li.textContent = 'No PCs yet. In Arkward Companion, click Connect to arkward.lol.';
+    ul.append(li);
+  }
+  for (const dev of d.devices) {
+    const li = document.createElement('li');
+    const name = document.createElement('span');
+    name.textContent = dev.name;
+    const when = document.createElement('small');
+    when.className = 'muted';
+    when.textContent = 'paired ' + new Date(dev.paired_at).toLocaleDateString();
+    const rm = document.createElement('button');
+    rm.className = 'quiet';
+    rm.textContent = 'Remove';
+    rm.addEventListener('click', async () => {
+      rm.disabled = true;
+      await fetch('/api/devices/' + dev.id, { method: 'DELETE' });
+      load();
+    });
+    li.append(name, when, rm);
+    ul.append(li);
+  }
+}
+
+$('logout').addEventListener('click', async () => {
+  await fetch('/api/auth/logout', { method: 'POST' });
+  location.href = '/';
+});
+load();
+}
+</script>
+</body>
+</html>

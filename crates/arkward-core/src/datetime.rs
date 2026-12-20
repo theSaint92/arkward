@@ -7,7 +7,7 @@
 //!
 //! The time zone is not known yet, so values are kept as the game sends them.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// Earliest year accepted as a real completion date (the game launched in Korea in 2018).
@@ -15,7 +15,7 @@ pub const MIN_YEAR: u16 = 2018;
 /// Latest year accepted; anything later is treated as garbage, not a date.
 pub const MAX_YEAR: u16 = 2100;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct GameDateTime {
     pub year: u16,
     pub month: u8,

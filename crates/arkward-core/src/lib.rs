@@ -12,6 +12,7 @@
 pub mod achievements;
 pub mod datetime;
 pub mod detect;
+pub mod history;
 pub mod ipc;
 pub mod session;
 pub mod tap;

@@ -1,0 +1,17 @@
+# Postgres for the Arkward server. Listens on localhost only.
+# Start: sudo docker compose -f deploy/docker-compose.yml --env-file .env up -d
+services:
+  db:
+    image: postgres:17.6
+    container_name: arkward-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: arkward
+      POSTGRES_USER: arkward
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - arkward-db:/var/lib/postgresql/data
+volumes:
+  arkward-db:

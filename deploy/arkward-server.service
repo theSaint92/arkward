@@ -1,0 +1,23 @@
+# systemd unit for the Arkward server.
+# Install (as root):
+#   cp deploy/arkward-server.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now arkward-server
+# Reads DATABASE_URL and the OAuth secrets from /home/the/repos/arkward/.env.
+[Unit]
+Description=Arkward server
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=the
+WorkingDirectory=/home/the/repos/arkward
+ExecStart=/home/the/repos/arkward/target/release/arkward-server
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/home/the/repos/arkward/data
+
+[Install]
+WantedBy=multi-user.target

@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/arkward-core", "companion/src-tauri"]
+members = ["crates/arkward-core", "crates/arkward-server", "companion/src-tauri"]
 # `cargo build` / `cargo test` at the root only touch the platform-independent core.
 # The Tauri app is built from companion/ (npm run tauri build) on Windows.
-default-members = ["crates/arkward-core"]
+default-members = ["crates/arkward-core", "crates/arkward-server"]
 
 [workspace.package]
 version = "0.1.0"

@@ -13,6 +13,7 @@ replay = ["dep:serde_json"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
 serde_json = { version = "1", optional = true }
 thiserror = "2"
 
