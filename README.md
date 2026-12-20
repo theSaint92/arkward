@@ -4,20 +4,26 @@ Home of [arkward.lol](https://arkward.lol), a toolbox for Lost Ark players, and 
 its Windows tray app.
 
 Arkward Companion sits in the Windows tray. When you log in to a character, it reads your achievement list from
-[LOA Logs](https://github.com/snoww/loa-logs)' capture process (nineveh) and syncs it to arkward.lol,
-so you never tick achievements by hand.
+the traffic between [LOA Logs](https://github.com/snoww/loa-logs) and its capture process (nineveh) on your
+own PC, and syncs it to arkward.lol, so you never tick achievements by hand.
 
-**Read-only by design:** Arkward Companion never touches the game process and never changes, delays or drops
-game packets. It only receives copies of a few message types from nineveh on your own PC.
+**Read-only by design:** Arkward Companion only listens. It captures, with Npcap, the local loopback
+traffic nineveh sends to LOA Logs. It never connects to nineveh, LOA Logs or the game, never sends
+anything to them, and never changes, delays or drops game packets. Neither LOA Logs nor the game can
+notice it.
 
-> Status: early development (milestone 2). The tray app connects to nineveh and reads your
-> achievement list at character login; uploading to arkward.lol is not implemented yet.
+> Status: early development (milestone 2). The tray app reads your achievement list at character
+> login; uploading to arkward.lol is not implemented yet.
 
 ## Download
 
 Download [`arkward-companion-setup.exe`](../../releases/latest/download/arkward-companion-setup.exe) from the
 [latest release](../../releases/latest) and run it. It installs per user (no admin rights needed) and
 keeps itself up to date.
+
+Arkward needs [Npcap](https://npcap.com/#download), a free capture driver (Wireshark uses it too). Install
+it once with the default options; "Support loopback traffic" must stay ticked. If it's missing, the app
+says so and links to the download.
 
 `SHA256SUMS.txt` in each release lists the installer's checksum. The app isn't code-signed yet, so Windows
 SmartScreen may warn on first start ("More info" → "Run anyway").
@@ -26,7 +32,7 @@ SmartScreen may warn on first start ("More info" → "Run anyway").
 
 | Path | What |
 |---|---|
-| `crates/arkward-core` | Platform-independent Rust core: nineveh IPC framing, achievement detection by shape, login snapshots, capture replay tool |
+| `crates/arkward-core` | Platform-independent Rust core: stream rebuilding from captured packets, nineveh IPC framing, achievement detection by shape, login snapshots, capture replay tool |
 | `companion/` | Arkward Companion, a Tauri 2 app: Svelte + TypeScript windows (`src/`) and the Rust tray app (`src-tauri/`) |
 | `docs/protocol.md` | The message layouts the app and the website rely on |
 
@@ -34,6 +40,7 @@ SmartScreen may warn on first start ("More info" → "Run anyway").
 
 - Windows 10/11 x64 with WebView2 (preinstalled on Windows 11 and current Windows 10)
 - LOA Logs, started before the game
+- [Npcap](https://npcap.com/#download) with loopback support (the default)
 - To build: [Rust](https://rustup.rs) (stable, MSVC toolchain), Node.js 22+, and the
   [Tauri prerequisites for Windows](https://tauri.app/start/prerequisites/) (Visual Studio Build Tools with "Desktop development with C++")
 
@@ -48,7 +55,7 @@ npm run tauri build    # target/release/arkward-companion.exe and the installer 
 
 The app starts in the tray (look for the boat icon). The icon is grey until Arkward is connected to
 LOA Logs and gold while it is; the tray menu and tooltip say the same. Click it to open the status
-window; closing the window keeps Arkward running. Quit from the tray menu.
+panel above the tray; click anywhere else to close it. Quit from the tray menu or the panel's More menu.
 
 ## Core development (any OS)
 

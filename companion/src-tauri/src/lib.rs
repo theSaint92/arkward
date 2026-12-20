@@ -4,22 +4,25 @@
 //! the browser engine only runs while a window is visible. Closing the last window keeps the app
 //! running in the tray; only "Quit" exits.
 //!
-//! The nineveh connection runs on its own thread (see `nineveh.rs`); its events update the shared
-//! [`Status`], the tray (icon in colour only while connected, menu text, tooltip) and any open
-//! window (event `status`).
+//! Reading runs on its own thread (see `capture.rs`): it captures, with Npcap, the loopback
+//! packets nineveh sends to LOA Logs. Its events update the shared [`Status`], the tray (icon in
+//! colour only while connected, menu text, tooltip) and any open window (event `status`).
 
-mod nineveh;
+mod capture;
 mod updater;
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, Wry};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl,
+    WebviewWindowBuilder, WindowEvent, Wry,
+};
 
 const MAIN_WINDOW: &str = "main";
 const TRAY: &str = "main";
@@ -28,11 +31,13 @@ const TRAY: &str = "main";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncState {
-    /// nineveh (from LOA Logs) isn't reachable on its IPC port.
+    /// Npcap isn't installed: nothing can be read.
+    NpcapMissing,
+    /// Npcap is installed but capturing doesn't work.
+    CaptureFailed,
+    /// Capturing works, but LOA Logs isn't running or not connected to nineveh yet.
     WaitingForLoaLogs,
-    /// nineveh is running but didn't accept our connection.
-    Refused,
-    /// Handshake accepted: packet copies are arriving.
+    /// LOA Logs is connected to nineveh and its traffic is being read.
     Connected,
 }
 
@@ -46,17 +51,30 @@ pub struct SyncSummary {
     pub at_ms: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CaptureState {
+    Starting,
+    Missing,
+    Failed(String),
+    Running,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
     pub state: SyncState,
     pub label: String,
     pub detail: String,
-    pub game_connections: usize,
+    /// The game is running (nineveh forwarded game packets recently).
+    pub game_active: bool,
     pub last_sync: Option<SyncSummary>,
     /// A downloaded update waiting to be installed (installs once the game is closed).
     pub update_ready: Option<String>,
     pub app_version: &'static str,
     pub nineveh_port: u16,
+    #[serde(skip)]
+    capture: CaptureState,
+    #[serde(skip)]
+    nineveh: capture::Nineveh,
 }
 
 impl Status {
@@ -65,45 +83,64 @@ impl Status {
             state: SyncState::WaitingForLoaLogs,
             label: String::new(),
             detail: String::new(),
-            game_connections: 0,
+            game_active: false,
             last_sync: None,
             update_ready: None,
             app_version: env!("CARGO_PKG_VERSION"),
             nineveh_port: port,
+            capture: CaptureState::Starting,
+            nineveh: capture::Nineveh::NotRunning,
         };
-        s.relabel(None);
+        s.relabel();
         s
     }
 
-    fn relabel(&mut self, refused_reason: Option<String>) {
-        let (label, detail) = match self.state {
-            SyncState::WaitingForLoaLogs => (
-                "Waiting for LOA Logs…".to_string(),
-                format!(
-                    "Start LOA Logs before the game. Arkward connects to it on port {}.",
-                    self.nineveh_port
-                ),
+    fn relabel(&mut self) {
+        use capture::Nineveh;
+        let (state, label, detail) = match (&self.capture, self.nineveh) {
+            (CaptureState::Missing, _) => (
+                SyncState::NpcapMissing,
+                "Npcap is needed".to_string(),
+                "Arkward reads LOA Logs' traffic with Npcap, a free capture driver (Wireshark uses \
+                 it too). Install it with the default options, then Arkward starts by itself."
+                    .to_string(),
             ),
-            SyncState::Refused => (
-                "LOA Logs refused the connection".to_string(),
-                format!(
-                    "{}. Retrying every 15 seconds.",
-                    refused_reason.unwrap_or_default()
-                ),
+            (CaptureState::Failed(reason), _) => (
+                SyncState::CaptureFailed,
+                "Can't read LOA Logs' traffic".to_string(),
+                format!("{reason} Arkward tries again every 10 seconds."),
             ),
-            SyncState::Connected => {
+            (CaptureState::Starting, _) => (
+                SyncState::WaitingForLoaLogs,
+                "Starting…".to_string(),
+                String::new(),
+            ),
+            (CaptureState::Running, Nineveh::LoaLogsConnected) => {
                 let label = match &self.last_sync {
-                    Some(s) => format!("Connected · synced {} steps", thousands(s.completed_steps)),
+                    Some(s) => format!("Connected · read {} steps", thousands(s.completed_steps)),
                     None => "Connected to LOA Logs".to_string(),
                 };
-                let detail = if self.game_connections > 0 {
+                let detail = if self.game_active {
                     "Game detected. Your achievements are read when you log in to a character."
                 } else {
                     "Start the game and log in to a character to read your achievements."
                 };
-                (label, detail.to_string())
+                (SyncState::Connected, label, detail.to_string())
             }
+            (CaptureState::Running, Nineveh::Starting) => (
+                SyncState::WaitingForLoaLogs,
+                "LOA Logs is starting…".to_string(),
+                "LOA Logs' capture process is running, but LOA Logs isn't connected to it yet."
+                    .to_string(),
+            ),
+            (CaptureState::Running, Nineveh::NotRunning) => (
+                SyncState::WaitingForLoaLogs,
+                "Waiting for LOA Logs…".to_string(),
+                "Start LOA Logs before the game. Arkward reads your achievements from its traffic."
+                    .to_string(),
+            ),
         };
+        self.state = state;
         self.label = label;
         self.detail = detail;
     }
@@ -126,6 +163,7 @@ struct AppState {
     status_item: MenuItem<Wry>,
     icon_connected: Image<'static>,
     icon_idle: Image<'static>,
+    panel_closed_at: Mutex<Option<Instant>>,
 }
 
 /// The app icon in grey and a little faded: shown while not connected.
@@ -146,13 +184,34 @@ fn get_status(state: tauri::State<'_, AppState>) -> Status {
     state.status.lock().unwrap().clone()
 }
 
-/// Current number of game connections nineveh reports (0 when not connected).
-pub(crate) fn game_connections(app: &AppHandle) -> usize {
-    app.state::<AppState>()
-        .status
-        .lock()
-        .unwrap()
-        .game_connections
+/// Whether the game is running (so an update must wait).
+pub(crate) fn game_active(app: &AppHandle) -> bool {
+    app.state::<AppState>().status.lock().unwrap().game_active
+}
+
+/// Opens one of a fixed set of addresses in the default browser. The window names the link; it
+/// can't pass an address, so nothing in the page can open arbitrary URLs.
+#[tauri::command]
+fn open_link(link: &str) {
+    let url = match link {
+        "npcap" => "https://npcap.com/#download",
+        "site" => "https://arkward.lol",
+        _ => return,
+    };
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(url).spawn();
+    #[cfg(not(windows))]
+    let _ = url;
+}
+
+/// The panel's "More" menu: the same actions as the tray menu.
+#[tauri::command]
+fn panel_action(app: AppHandle, action: &str) {
+    match action {
+        "update" => updater::menu_clicked(&app),
+        "quit" => app.exit(0),
+        _ => {}
+    }
 }
 
 /// Called by the updater once an update is downloaded and verified.
@@ -166,27 +225,20 @@ pub(crate) fn update_ready(app: &AppHandle, version: &str) {
     let _ = app.emit("status", &status);
 }
 
-fn apply(app: &AppHandle, event: nineveh::Event) {
+fn apply(app: &AppHandle, event: capture::Event) {
     let state = app.state::<AppState>();
-    let connections_before = state.status.lock().unwrap().game_connections;
     let status = {
         let mut st = state.status.lock().unwrap();
-        let mut reason = None;
         match event {
-            nineveh::Event::Disconnected => {
-                st.state = SyncState::WaitingForLoaLogs;
-                st.game_connections = 0;
+            capture::Event::NpcapMissing => st.capture = CaptureState::Missing,
+            capture::Event::CaptureFailed(r) => {
+                st.capture = CaptureState::Failed(r);
+                st.game_active = false;
             }
-            nineveh::Event::Refused(r) => {
-                st.state = SyncState::Refused;
-                reason = Some(r);
-            }
-            nineveh::Event::Connected { game_connections } => {
-                st.state = SyncState::Connected;
-                st.game_connections = game_connections;
-            }
-            nineveh::Event::GameConnections(n) => st.game_connections = n,
-            nineveh::Event::Login(snap) => {
+            capture::Event::Capturing => st.capture = CaptureState::Running,
+            capture::Event::Nineveh(n) => st.nineveh = n,
+            capture::Event::GameActive(a) => st.game_active = a,
+            capture::Event::Login(snap) => {
                 let achievements: BTreeSet<u32> =
                     snap.completed.iter().map(|s| s.achievement_id).collect();
                 st.last_sync = Some(SyncSummary {
@@ -199,7 +251,7 @@ fn apply(app: &AppHandle, event: nineveh::Event) {
                 });
             }
         }
-        st.relabel(reason);
+        st.relabel();
         st.clone()
     };
 
@@ -214,23 +266,98 @@ fn apply(app: &AppHandle, event: nineveh::Event) {
         let _ = tray.set_icon(Some(icon));
     }
     let _ = app.emit("status", &status);
-    if status.game_connections != connections_before || status.state != SyncState::Connected {
-        updater::game_connections_changed(app, status.game_connections);
-    }
+    updater::game_activity_changed(app, status.game_active);
 }
 
-fn open_main_window(app: &AppHandle) -> tauri::Result<()> {
+/// Panel size (logical pixels) and gap to the screen edge, like Windows' own tray flyouts.
+const PANEL_WIDTH: f64 = 380.0;
+const PANEL_HEIGHT: f64 = 400.0;
+const PANEL_MARGIN: f64 = 12.0;
+/// A tray click this soon after the panel closed on losing focus is the same click: don't reopen.
+const REOPEN_GUARD: Duration = Duration::from_millis(400);
+
+/// Where the panel goes: next to the tray icon, inside the screen's work area (so above a bottom
+/// taskbar, below a top one).
+fn panel_position(
+    app: &AppHandle,
+    tray_rect: Option<tauri::Rect>,
+    size: PhysicalSize<u32>,
+) -> Option<PhysicalPosition<i32>> {
+    let rect = match tray_rect {
+        Some(r) => r,
+        None => app.tray_by_id(TRAY)?.rect().ok().flatten()?,
+    };
+    let pos = rect.position.to_physical::<f64>(1.0);
+    let sz = rect.size.to_physical::<f64>(1.0);
+    let (cx, cy) = (pos.x + sz.width / 2.0, pos.y + sz.height / 2.0);
+    let monitor = app
+        .monitor_from_point(cx, cy)
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten())?;
+    let area = monitor.work_area();
+    let (ax, ay) = (area.position.x, area.position.y);
+    let (aw, ah) = (area.size.width as i32, area.size.height as i32);
+    let (w, h) = (size.width as i32, size.height as i32);
+    let m = (PANEL_MARGIN * monitor.scale_factor()) as i32;
+    let x = (cx as i32 - w / 2).min(ax + aw - w - m).max(ax + m);
+    let y = if cy as i32 > ay + ah / 2 {
+        ay + ah - h - m
+    } else {
+        ay + m
+    };
+    Some(PhysicalPosition::new(x, y))
+}
+
+/// Opens the panel next to the tray, or closes it if it's open (tray click toggles).
+fn toggle_panel(app: &AppHandle, tray_rect: Option<tauri::Rect>) {
+    if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = w.close();
+        return;
+    }
+    let closed_at = *app.state::<AppState>().panel_closed_at.lock().unwrap();
+    if closed_at.is_some_and(|t| t.elapsed() < REOPEN_GUARD) {
+        return;
+    }
+    let _ = open_panel(app, tray_rect);
+}
+
+fn open_panel(app: &AppHandle, tray_rect: Option<tauri::Rect>) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-        window.unminimize()?;
         window.show()?;
         window.set_focus()?;
         return Ok(());
     }
-    WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::App("index.html".into()))
+    let window = WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::App("index.html".into()))
         .title("Arkward Companion")
-        .inner_size(480.0, 560.0)
-        .min_inner_size(400.0, 480.0)
+        .inner_size(PANEL_WIDTH, PANEL_HEIGHT)
+        .resizable(false)
+        .decorations(false)
+        .shadow(true)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .visible(false)
         .build()?;
+    if let Some(pos) = window
+        .outer_size()
+        .ok()
+        .and_then(|size| panel_position(app, tray_rect, size))
+    {
+        window.set_position(pos)?;
+    }
+    window.show()?;
+    window.set_focus()?;
+
+    // Like other tray flyouts: clicking anywhere else closes it.
+    let handle = app.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::Focused(false) = event {
+            *handle.state::<AppState>().panel_closed_at.lock().unwrap() = Some(Instant::now());
+            if let Some(w) = handle.get_webview_window(MAIN_WINDOW) {
+                let _ = w.close();
+            }
+        }
+    });
     Ok(())
 }
 
@@ -238,7 +365,7 @@ pub fn run() {
     tauri::Builder::default()
         // A second launch (e.g. from the Start menu) just opens the window of the running app.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            let _ = open_main_window(app);
+            let _ = open_panel(app, None);
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
@@ -262,24 +389,21 @@ pub fn run() {
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => {
-                        let _ = open_main_window(app);
+                        let _ = open_panel(app, None);
                     }
                     "update" => updater::menu_clicked(app),
                     "quit" => app.exit(0),
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::DoubleClick {
-                        button: MouseButton::Left,
-                        ..
-                    }
-                    | TrayIconEvent::Click {
+                    if let TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
+                        rect,
                         ..
                     } = event
                     {
-                        let _ = open_main_window(tray.app_handle());
+                        toggle_panel(tray.app_handle(), Some(rect));
                     }
                 })
                 .build(app)?;
@@ -289,14 +413,19 @@ pub fn run() {
                 status_item: status,
                 icon_connected,
                 icon_idle,
+                panel_closed_at: Mutex::new(None),
             });
             app.manage(updater::UpdateState::new(update));
             updater::spawn(app.handle().clone());
             let handle = app.handle().clone();
-            nineveh::spawn(port, move |event| apply(&handle, event));
+            capture::spawn(port, move |event| apply(&handle, event));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_status])
+        .invoke_handler(tauri::generate_handler![
+            get_status,
+            open_link,
+            panel_action
+        ])
         .build(tauri::generate_context!())
         .expect("failed to start Arkward Companion")
         .run(|_app, event| {

@@ -8,23 +8,27 @@ follow the same layouts. Everything here comes from loopback captures of LOA Log
 
 - `nineveh.exe` is LOA Logs' closed-source capture process. It decrypts game traffic and serves it on a
   local TCP port. LOA Logs hard-codes `127.0.0.1:6971` and starts it with `--ipc-port 6971`.
+- **nineveh accepts only one IPC client** ("Rejecting IPC client connection: another client is already
+  connected"), and that's LOA Logs. So **Arkward never connects to nineveh.** It captures, with Npcap
+  on the loopback adapter, the packets nineveh sends to LOA Logs and rebuilds the stream itself
+  (`arkward-core`'s `tap`: TCP reassembly per connection, then finding a message start when it joins
+  mid-stream, and again after lost packets). Capturing is receive-only.
 - Clients send a handshake listing which packets they want, as `notify` (copies) or `modify` (packets
-  held until the client answers). **Arkward only ever uses `notify`, with an empty `modify` list.**
+  held until the client answers). Recorded here for reference; Arkward doesn't send it (see above). If
+  nineveh ever accepts more clients, Arkward would use only `notify`, with an empty `modify` list.
 - Handshake, from a capture of LOA Logs starting (it asks to hold three packet types):
 
   ```
   LOA Logs:  00 | 01 00 | 00 | 03 00 | 1f 18  b3 75  17 c0
              tag  notify  modify count  three u16 LE opcodes, sorted
              Handshake all  include
-  Arkward:   00 | 01 00 | 00 | 00 00                         (modify: none)
+  notify-only: 00 | 01 00 | 00 | 00 00                      (modify: none; not sent today)
   nineveh:   00            HandshakeAck
              01 00         Connected, no game connections
   ```
 
   Server message tags: `00` HandshakeAck, `01` Connected, `02` NewConnection, `03` ConnectionClosed,
-  `04` PacketReceived (the tag order matches LOA Logs' `IPCServerToClientMessage` handling). If the
-  reading of the handshake were wrong, Arkward's message would be malformed and nineveh would refuse
-  it: it can't become a non-empty `modify` list.
+  `04` PacketReceived (the tag order matches LOA Logs' `IPCServerToClientMessage` handling).
 
 ### Framing
 

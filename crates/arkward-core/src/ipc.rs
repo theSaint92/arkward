@@ -4,7 +4,9 @@
 //! format itself (nineveh's header, then the game packet) is only partly known, see
 //! `docs/protocol.md`.
 //!
-//! The only thing Arkward ever writes is [`HANDSHAKE`]: "send me copies of all packets, hold none".
+//! Arkward doesn't connect to nineveh today: nineveh accepts only one client (LOA Logs), so the app
+//! reads the same stream from captured packets (see [`crate::tap`]). [`HANDSHAKE`] records the
+//! notify-only handshake for the day nineveh accepts more clients; nothing sends it now.
 
 use thiserror::Error;
 

@@ -18,7 +18,7 @@
 
 #![cfg(feature = "replay")]
 
-use arkward_core::replay::replay_capture;
+use arkward_core::replay::{replay_capture, replay_capture_from};
 use std::collections::HashMap;
 
 #[test]
@@ -90,5 +90,29 @@ fn real_capture_is_consistent() {
             Some(&values),
             "progress {id} step {step}"
         );
+    }
+}
+
+/// The app usually starts while LOA Logs is already connected: join the stream at many points
+/// before the login and check the login is still read completely.
+#[test]
+fn real_capture_joined_mid_stream() {
+    let Ok(path) = std::env::var("ARKWARD_TEST_CAPTURE") else {
+        eprintln!("skipped: ARKWARD_TEST_CAPTURE not set");
+        return;
+    };
+    let bytes = std::fs::read(&path).expect("read capture");
+    let full = replay_capture(&bytes, None).expect("parse capture");
+    let expected: Vec<usize> = full.snapshots.iter().map(|s| s.completed.len()).collect();
+    assert!(!expected.is_empty(), "no login found in {path}");
+    for skip in [1, 2, 3, 5, 10, 33, 100, 250, 501] {
+        let r = replay_capture_from(&bytes, None, skip).expect("parse capture");
+        let got: Vec<usize> = r.snapshots.iter().map(|s| s.completed.len()).collect();
+        // Skipping early packets may only lose logins that started before the join point.
+        assert!(
+            expected.ends_with(&got) && !got.is_empty(),
+            "skip {skip}: {got:?} vs {expected:?}"
+        );
+        eprintln!("skip {skip}: {} frames, logins {got:?}", r.frames);
     }
 }

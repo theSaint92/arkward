@@ -68,10 +68,10 @@ pub fn menu_clicked(app: &AppHandle) {
     }
 }
 
-/// Called whenever the game connection count changes: installs a waiting update once the game
-/// is closed, so an update never interrupts reading a login.
-pub fn game_connections_changed(app: &AppHandle, game_connections: usize) {
-    if game_connections == 0 && app.state::<UpdateState>().ready_version().is_some() {
+/// Called on every status change: installs a waiting update once the game is closed, so an
+/// update never interrupts reading a login.
+pub fn game_activity_changed(app: &AppHandle, game_active: bool) {
+    if !game_active && app.state::<UpdateState>().ready_version().is_some() {
         install(app);
     }
 }
@@ -92,7 +92,7 @@ async fn check(app: &AppHandle) {
                 .menu_item
                 .set_text(format!("Restart to update to v{version}"));
             crate::update_ready(app, &version);
-            let idle = crate::game_connections(app) == 0;
+            let idle = !crate::game_active(app);
             if idle {
                 install(app);
             }

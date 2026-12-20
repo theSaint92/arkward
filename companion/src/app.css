@@ -1,14 +1,22 @@
+/* Design E: A's colours and shapes (Windows-flyout dark), C's layout. */
 :root {
   color-scheme: dark;
-  --bg: #12141a;
-  --panel: #1b1e26;
-  --line: #2b2f3a;
-  --text: #e8e9ee;
-  --muted: #9aa1b0;
-  --accent: #e0b65a;
+  --panel: #202124;
+  --card: #2a2b2f;
+  --line: #33353a;
+  --edge: #3a3c42;
+  --text: #f1f2f4;
+  --soft: #c8cbd0;
+  --muted: #a3a7ae;
+  --gold: #d9b45a;
+  --gold-text: #e3c27a;
+  --ok: #6ccf8e;
   --warn: #e39b4f;
-  --ok: #5ec98a;
-  font: 15px/1.5 'Segoe UI', system-ui, sans-serif;
+  --idle: #8d9199;
+  font: 14px/1.45 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text); }
+html, body, #app { height: 100%; }
+body { margin: 0; background: var(--panel); color: var(--text); overflow: hidden; user-select: none; }
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
