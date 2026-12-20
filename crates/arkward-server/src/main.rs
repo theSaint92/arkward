@@ -3,10 +3,13 @@
 //! Configuration comes from the environment (or a `.env` file in the working directory):
 //! `DATABASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` (required), `ARKWARD_PUBLIC_URL`
 //! (default `https://arkward.lol`) and `ARKWARD_LISTEN` (default `127.0.0.1:8740`; Apache proxies
-//! to it).
+//! to it) and `ARKWARD_DATA_DIR` (default `data`, for raw upload files).
 
 mod auth;
+#[cfg(test)]
+mod e2e;
 mod pair;
+mod upload;
 mod util;
 
 use std::net::SocketAddr;
@@ -53,7 +56,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         http,
     };
 
-    let router = Router::new()
+    let router = router(app);
+
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    tracing::info!("listening on http://{listen}");
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+    Ok(())
+}
+
+fn router(app: App) -> Router {
+    Router::new()
         .route("/", get(|| page(include_str!("../static/index.html"))))
         .route("/pair", get(|| page(include_str!("../static/pair.html"))))
         .route(
@@ -75,17 +91,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/pair/poll", post(pair::poll))
         .route("/api/devices", get(pair::devices))
         .route("/api/devices/{id}", delete(pair::remove_device))
+        .route("/api/upload", post(upload::upload))
+        .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024))
         .layer(axum::middleware::map_response(security_headers))
-        .with_state(app);
-
-    let listener = tokio::net::TcpListener::bind(listen).await?;
-    tracing::info!("listening on http://{listen}");
-    axum::serve(listener, router)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
-    Ok(())
+        .with_state(app)
 }
 
 async fn page(html: &'static str) -> Response {

@@ -72,10 +72,12 @@ dependencies = [
 name = "arkward-server"
 version = "0.1.0"
 dependencies = [
+ "arkward-core",
  "axum",
  "axum-extra",
  "base64 0.22.1",
  "dotenvy",
+ "flate2",
  "rand 0.9.5",
  "reqwest 0.12.28",
  "serde",
@@ -84,6 +86,7 @@ dependencies = [
  "sqlx",
  "time",
  "tokio",
+ "tower",
  "tracing",
  "tracing-subscriber",
 ]

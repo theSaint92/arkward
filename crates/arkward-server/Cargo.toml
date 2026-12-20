@@ -8,10 +8,12 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+arkward-core = { path = "../arkward-core" }
 axum = "0.8"
 axum-extra = { version = "0.10", features = ["cookie"] }
 base64 = "0.22"
 dotenvy = "0.15"
+flate2 = "1"
 rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
@@ -22,3 +24,7 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+arkward-core = { path = "../arkward-core", features = ["replay"] }
+tower = { version = "0.5", features = ["util"] }
