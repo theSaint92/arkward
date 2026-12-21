@@ -46,6 +46,8 @@ pub enum SyncState {
 /// The last character login's achievement list.
 #[derive(Debug, Clone, Serialize)]
 pub struct SyncSummary {
+    /// The character that logged in, when the app could read it.
+    pub character: Option<String>,
     pub completed_steps: usize,
     pub achievements: usize,
     pub in_progress: usize,
@@ -292,9 +294,14 @@ fn apply(app: &AppHandle, event: capture::Event) {
                 return;
             }
             capture::Event::Login(snap) => log::line(&format!(
-                "login read: {} completed steps, {} progress entries",
+                "login read: {} completed steps, {} progress entries, character {}",
                 snap.completed.len(),
-                snap.progress.as_ref().map_or(0, |p| p.entries.len())
+                snap.progress.as_ref().map_or(0, |p| p.entries.len()),
+                if snap.character.is_some() {
+                    "known"
+                } else {
+                    "unknown"
+                }
             )),
             other => log::line(&format!("{other:?}")),
         }
@@ -312,6 +319,7 @@ fn apply(app: &AppHandle, event: capture::Event) {
                 let achievements: BTreeSet<u32> =
                     snap.completed.iter().map(|s| s.achievement_id).collect();
                 st.last_sync = Some(SyncSummary {
+                    character: snap.character.clone(),
                     completed_steps: snap.completed.len(),
                     achievements: achievements.len(),
                     in_progress: snap.progress.as_ref().map_or(0, |p| p.entries.len()),

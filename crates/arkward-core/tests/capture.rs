@@ -11,6 +11,7 @@
 //!   "logins": 1,
 //!   "completed_steps": 3091,
 //!   "progress_entries": 303,
+//!   "character": "Name",
 //!   "progress": [ { "achievement_id": 6130335, "step": 3, "values": [50] } ]
 //! }
 //!
@@ -68,6 +69,9 @@ fn real_capture_is_consistent() {
     }
     if let Some(n) = expect["completed_steps"].as_u64() {
         assert_eq!(s.completed.len() as u64, n, "completed steps");
+    }
+    if let Some(name) = expect["character"].as_str() {
+        assert_eq!(s.character.as_deref(), Some(name), "character");
     }
     let entries = &s.progress.as_ref().expect("progress message").entries;
     if let Some(n) = expect["progress_entries"].as_u64() {

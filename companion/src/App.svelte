@@ -96,7 +96,7 @@
     <section class="card"><p>Running in a browser: the status is only available inside Arkward Companion.</p></section>
   {:else if status.state === 'connected' && sync}
     <section class="card">
-      <p class="small">Last login, read {readAt(sync.at_ms)}</p>
+      <p class="small">{sync.character ?? 'Last login'}, read {readAt(sync.at_ms)}</p>
       <div class="stats">
         <div><b>{fmt.format(sync.completed_steps)}</b><span>Completed steps</span></div>
         <div><b>{fmt.format(sync.achievements)}</b><span>Achievements</span></div>
@@ -120,7 +120,7 @@
   {#if cloud}
     {#if cloud.ask}
       <section class="card ask">
-        <h2>New roster: {fmt.format(cloud.ask.completed_steps)} completed steps</h2>
+        <h2>New roster: {cloud.ask.character ?? `${fmt.format(cloud.ask.completed_steps)} completed steps`}</h2>
         <p>Upload its achievements to arkward.lol? Nothing is sent until you say yes.</p>
         <div class="row">
           <button class="gold" onclick={() => roster('connect', cloud.ask!.key)}>Connect</button>
@@ -144,7 +144,7 @@
       <ul class="rosters">
         {#each cloud.rosters.filter((r) => r.choice) as r (r.key)}
           <li>
-            <span><b>{fmt.format(r.completed_steps)} steps</b><small>{rosterLine(r)}</small></span>
+            <span><b>{r.character ?? `${fmt.format(r.completed_steps)} steps`}</b><small>{rosterLine(r)}</small></span>
             {#if r.choice === 'declined'}
               <button class="quiet small-btn" onclick={() => roster('connect', r.key)}>Connect</button>
             {:else if rosterMenu === r.key}

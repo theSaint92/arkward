@@ -10,6 +10,7 @@
 //! Nothing in this crate sends data to the game or to nineveh.
 
 pub mod achievements;
+pub mod character;
 pub mod datetime;
 pub mod detect;
 pub mod history;

@@ -6,6 +6,7 @@ export type SyncState = 'npcap_missing' | 'capture_failed' | 'waiting_for_loa_lo
 
 /** Mirrors `SyncSummary` in src-tauri/src/lib.rs. */
 export interface SyncSummary {
+  character: string | null;
   completed_steps: number;
   achievements: number;
   in_progress: number;
@@ -17,6 +18,7 @@ export interface SyncSummary {
 export interface RosterView {
   key: string;
   completed_steps: number;
+  character: string | null;
   choice: 'connected' | 'declined' | null;
   last_upload_ms: number | null;
   /** A login is held for it: waiting for a yes/no, or for the network. */

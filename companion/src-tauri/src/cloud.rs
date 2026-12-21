@@ -46,6 +46,9 @@ pub enum Choice {
 struct Roster {
     choice: Option<Choice>,
     completed_steps: usize,
+    /// The character seen logging in most recently, when the app could read it.
+    #[serde(default)]
+    character: Option<String>,
     first_seen_ms: u64,
     last_upload_ms: Option<u64>,
 }
@@ -62,6 +65,8 @@ struct Saved {
 #[derive(Serialize, Deserialize)]
 struct Held {
     login_at_ms: u64,
+    #[serde(default)]
+    character: Option<String>,
     payloads: Vec<String>,
 }
 
@@ -83,6 +88,7 @@ pub struct View {
 pub struct RosterView {
     pub key: String,
     pub completed_steps: usize,
+    pub character: Option<String>,
     pub choice: Option<Choice>,
     pub last_upload_ms: Option<u64>,
     /// A login is held for it (waiting for consent, or for the network).
@@ -178,6 +184,7 @@ impl Cloud {
             .map(|(k, r)| RosterView {
                 key: k.clone(),
                 completed_steps: r.completed_steps,
+                character: r.character.clone(),
                 choice: r.choice,
                 last_upload_ms: r.last_upload_ms,
                 waiting: self.has_held(k),
@@ -219,10 +226,14 @@ pub fn login(app: &AppHandle, snap: &LoginSnapshot) {
         let r = saved.rosters.entry(key.clone()).or_insert(Roster {
             choice: None,
             completed_steps: 0,
+            character: None,
             first_seen_ms: now_ms(),
             last_upload_ms: None,
         });
         r.completed_steps = snap.completed.len();
+        if snap.character.is_some() {
+            r.character = snap.character.clone();
+        }
         let choice = r.choice;
         c.save(&saved);
         if choice == Some(Choice::Declined) {
@@ -231,6 +242,7 @@ pub fn login(app: &AppHandle, snap: &LoginSnapshot) {
     }
     let held = Held {
         login_at_ms: now_ms(),
+        character: snap.character.clone(),
         payloads: snap
             .raw_payloads
             .iter()
@@ -292,7 +304,7 @@ async fn flush_now(app: &AppHandle) -> Result<(), String> {
                 "build": null,
                 "login_at_ms": held.login_at_ms,
                 "owner_key": key,
-                "character": null,
+                "character": held.character.as_ref().map(|n| json!({ "name": n })),
                 "payloads": held.payloads,
             }))
             .send()

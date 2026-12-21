@@ -81,6 +81,8 @@ pub struct UploadBody {
 
 #[derive(Deserialize)]
 struct Character {
+    /// Not read from the game yet: empty until it is.
+    #[serde(default)]
     region: String,
     name: String,
 }
@@ -119,7 +121,7 @@ pub async fn upload(
             c.region.trim().chars().take(16).collect(),
             c.name.trim().chars().take(32).collect(),
         );
-        if !region.is_empty() && !name.is_empty() {
+        if !name.is_empty() {
             sqlx::query(
                 "INSERT INTO roster_character (roster_id, region, name) VALUES ($1, $2, $3)
                  ON CONFLICT (roster_id, region, name) DO UPDATE SET last_seen_at = now()",

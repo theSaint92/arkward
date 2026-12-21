@@ -5,15 +5,25 @@
 //! arrives, or, if the total happens to be a multiple of 1000, when no further chunk arrives
 //! within [`IDLE_FINISH_MS`].
 //!
+//! The character's name comes from a message sent shortly before (see [`crate::character`]): the
+//! collector keeps the last few messages with one name and picks the newest that holds the owner.
+//!
 //! Time is passed in by the caller (milliseconds on any monotonic clock), so this is easy to test
 //! and replay.
 
+use std::collections::VecDeque;
+
 use crate::achievements::{CompletedStep, ProgressList};
+use crate::character::{has_owner, single_name};
 use crate::detect::{classify, Detected};
 use serde::Serialize;
 
 /// Finish an open login after this long without a new chunk.
 pub const IDLE_FINISH_MS: u64 = 3_000;
+/// A name message older than this before the login doesn't belong to it.
+const NAME_MAX_AGE_MS: u64 = 120_000;
+/// How many recent one-name messages are kept.
+const NAME_CANDIDATES: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LoginSnapshot {
@@ -21,6 +31,8 @@ pub struct LoginSnapshot {
     pub owner: Option<u64>,
     pub completed: Vec<CompletedStep>,
     pub progress: Option<ProgressList>,
+    /// The character that logged in, when the world-entry message was seen.
+    pub character: Option<String>,
     /// The matching payloads exactly as nineveh delivered them, in arrival order. This is what
     /// gets uploaded: the server decodes them itself.
     #[serde(skip)]
@@ -34,6 +46,8 @@ pub struct LoginCollector {
     open: Option<LoginSnapshot>,
     /// Progress that arrived before the first chunk; it belongs to the next login.
     pending_progress: Option<(u64, ProgressList, Vec<u8>)>,
+    /// Recent messages with exactly one name: (time, name, payload), oldest first.
+    names: VecDeque<(u64, String, Vec<u8>)>,
 }
 
 impl LoginCollector {
@@ -44,7 +58,18 @@ impl LoginCollector {
     /// Feeds one IPC payload. Returns a snapshot when a login completes.
     pub fn push(&mut self, now_ms: u64, payload: &[u8]) -> Option<LoginSnapshot> {
         let mut finished = self.poll(now_ms);
-        match classify(payload)? {
+        let Some(detected) = classify(payload) else {
+            if payload.first() == Some(&4) {
+                if let Some(name) = single_name(payload) {
+                    if self.names.len() == NAME_CANDIDATES {
+                        self.names.pop_front();
+                    }
+                    self.names.push_back((now_ms, name, payload.to_vec()));
+                }
+            }
+            return finished;
+        };
+        match detected {
             Detected::Progress { list, .. } => {
                 // A new progress message always starts a new login; close any open one first.
                 if let Some(s) = self.open.take() {
@@ -58,6 +83,7 @@ impl LoginCollector {
                         owner: None,
                         completed: Vec::new(),
                         progress: None,
+                        character: None,
                         raw_payloads: Vec::new(),
                         first_ms: now_ms,
                         last_ms: now_ms,
@@ -68,6 +94,17 @@ impl LoginCollector {
                         s.raw_payloads.push(raw);
                         s.first_ms = at;
                     }
+                    if let Some(owner) = s.owner {
+                        s.character = self
+                            .names
+                            .iter()
+                            .rev()
+                            .find(|(t, _, p)| {
+                                now_ms.saturating_sub(*t) <= NAME_MAX_AGE_MS && has_owner(p, owner)
+                            })
+                            .map(|(_, n, _)| n.clone());
+                    }
+                    self.names.clear();
                     s
                 });
                 snap.completed.extend(steps);

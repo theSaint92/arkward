@@ -97,6 +97,17 @@ only if every record is well-formed and the records consume the payload exactly 
 See `crates/arkward-core/src/detect.rs`. On real captures this finds exactly the 5 achievement messages
 among 1500+ others, with no false matches.
 
+## Character name (world entry)
+
+Shortly before the achievement messages, on entering the world, the game sends a message (about
+1.5 KB) that holds the roster's owner number (the same u64 as in the progress message) and exactly
+one character name: `u16 LE length in characters | UTF-16LE`. Names follow the game's rule: a capital
+letter, then lower-case letters, 2 to 16 in all. Its offset moves between patches, so Arkward looks
+for that shape: the newest message with one such name and the owner number, at most two minutes
+before the login. Messages with several names (the character-select list) or without the owner
+number (chat, other players) are skipped. The owner number is the same for every character of a
+roster: confirmed with two characters of one roster.
+
 ## 5. Upload
 
 One upload per character login, `POST https://arkward.lol/api/upload` with the device token
