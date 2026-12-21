@@ -752,6 +752,48 @@ async fn store_raw(
     Ok(())
 }
 
+#[derive(Deserialize)]
+pub struct ForgetBody {
+    owner_key: String,
+}
+
+/// `POST /api/roster/delete` (device): "Disconnect and delete" in the app. Removes the roster
+/// and everything stored about it, if it belongs to the device's account.
+pub async fn delete_roster(
+    State(app): State<App>,
+    device: Device,
+    Json(body): Json<ForgetBody>,
+) -> ApiResult<StatusCode> {
+    let owner: u64 = body.owner_key.parse().map_err(|_| {
+        ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "owner_key is not a number",
+        )
+    })?;
+    let gone: Vec<i64> = sqlx::query_scalar(
+        "DELETE FROM roster WHERE owner_key = $1 AND account_id = $2 RETURNING id",
+    )
+    .bind(owner as i64)
+    .bind(device.account_id)
+    .fetch_all(&app.db)
+    .await?;
+    for id in gone {
+        let _ = std::fs::remove_dir_all(app.cfg.data_dir.join(format!("raw/{id}")));
+        tracing::info!(roster = id, "roster deleted by its owner");
+    }
+    // Deleting a roster that isn't there (or not this account's) answers the same: nothing left.
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/device/unpair` (device): the app forgets its pairing; the token stops working.
+pub async fn unpair(State(app): State<App>, device: Device) -> ApiResult<StatusCode> {
+    sqlx::query("DELETE FROM device WHERE id = $1")
+        .bind(device.id)
+        .execute(&app.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

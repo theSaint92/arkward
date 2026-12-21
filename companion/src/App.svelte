@@ -1,10 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { getStatus, onStatus, openLink, panelAction, type Status, type SyncState } from './lib/status';
+  import { cloudAction, getStatus, onStatus, openLink, panelAction, type RosterView, type Status, type SyncState } from './lib/status';
 
   let status = $state<Status | null>(null);
   let error = $state<string | null>(null);
   let menuOpen = $state(false);
+  /** The roster whose Disconnect choices are open. */
+  let rosterMenu = $state<string | null>(null);
 
   const fmt = new Intl.NumberFormat();
   const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
@@ -25,6 +27,19 @@
 
   const chip = $derived(status ? chips[status.state] : { text: '…', color: 'var(--idle)' });
   const sync = $derived(status?.last_sync ?? null);
+  const cloud = $derived(status?.cloud ?? null);
+
+  function rosterLine(r: RosterView): string {
+    if (r.choice === 'declined') return 'Not uploaded';
+    if (r.waiting) return r.choice === 'connected' ? 'Waiting to upload' : 'Waiting for your answer';
+    if (r.last_upload_ms) return `Uploaded ${readAt(r.last_upload_ms)}`;
+    return 'Connected';
+  }
+
+  function roster(action: 'connect' | 'decline' | 'disconnect' | 'delete', key: string) {
+    rosterMenu = null;
+    void cloudAction(action, key);
+  }
 
   onMount(() => {
     let stop: (() => void) | undefined;
@@ -46,9 +61,10 @@
     };
   });
 
-  function act(action: 'update' | 'quit' | 'logs') {
+  function act(action: 'update' | 'quit' | 'logs' | 'unpair') {
     menuOpen = false;
-    void panelAction(action);
+    if (action === 'unpair') void cloudAction('unpair');
+    else void panelAction(action);
   }
 </script>
 
@@ -87,7 +103,7 @@
         <div><b>{fmt.format(sync.in_progress)}</b><span>In progress</span></div>
       </div>
     </section>
-    <p class="note">{status.detail} Uploading comes with pairing.</p>
+    <p class="note">{status.detail}</p>
   {:else}
     <section class="card">
       <h2>{status.label}</h2>
@@ -99,6 +115,52 @@
         <p class="small">Last read: {fmt.format(sync.completed_steps)} steps, {readAt(sync.at_ms)}</p>
       {/if}
     </section>
+  {/if}
+
+  {#if cloud}
+    {#if cloud.ask}
+      <section class="card ask">
+        <h2>New roster: {fmt.format(cloud.ask.completed_steps)} completed steps</h2>
+        <p>Upload its achievements to arkward.lol? Nothing is sent until you say yes.</p>
+        <div class="row">
+          <button class="gold" onclick={() => roster('connect', cloud.ask!.key)}>Connect</button>
+          <button class="quiet" onclick={() => roster('decline', cloud.ask!.key)}>Not this one</button>
+        </div>
+      </section>
+    {:else if !cloud.paired}
+      <section class="card">
+        {#if cloud.pairing_code}
+          <p>Approve this code in your browser:</p>
+          <div class="code">{cloud.pairing_code}</div>
+          <button class="link" onclick={() => cloudAction('cancel')}>Cancel</button>
+        {:else}
+          <p>Connect this PC to your arkward.lol account to see your achievements there. You choose which rosters are uploaded.</p>
+          <button class="gold" onclick={() => cloudAction('pair')}>Connect to arkward.lol</button>
+        {/if}
+      </section>
+    {/if}
+
+    {#if cloud.paired && cloud.rosters.some((r) => r.choice)}
+      <ul class="rosters">
+        {#each cloud.rosters.filter((r) => r.choice) as r (r.key)}
+          <li>
+            <span><b>{fmt.format(r.completed_steps)} steps</b><small>{rosterLine(r)}</small></span>
+            {#if r.choice === 'declined'}
+              <button class="quiet small-btn" onclick={() => roster('connect', r.key)}>Connect</button>
+            {:else if rosterMenu === r.key}
+              <button class="quiet small-btn" onclick={() => roster('disconnect', r.key)}>Stop uploading</button>
+              <button class="quiet small-btn danger" onclick={() => roster('delete', r.key)}>Stop and delete</button>
+            {:else}
+              <button class="quiet small-btn" onclick={() => (rosterMenu = r.key)}>Disconnect</button>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    {/if}
+
+    {#if cloud.problem}
+      <p class="update">{cloud.problem}</p>
+    {/if}
   {/if}
 
   {#if status?.update_ready}
@@ -125,6 +187,9 @@
         <div class="menu" role="menu">
           <button role="menuitem" onclick={() => act('update')}>Check for updates</button>
           <button role="menuitem" onclick={() => act('logs')}>Open log folder</button>
+          {#if cloud?.paired}
+            <button role="menuitem" onclick={() => act('unpair')}>Disconnect this PC{cloud.account ? ` (${cloud.account})` : ''}</button>
+          {/if}
           <button role="menuitem" onclick={() => act('quit')}>Quit Arkward Companion</button>
           <p>v{status?.app_version ?? ''} · only listens, never touches the game</p>
         </div>
@@ -134,7 +199,7 @@
 </main>
 
 <style>
-  main { height: 100%; padding: 16px; display: flex; flex-direction: column; gap: 14px; border: 1px solid var(--edge); }
+  main { height: 100%; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; border: 1px solid var(--edge); }
   header { display: flex; align-items: center; gap: 10px; margin: -16px -16px 0 -16px; padding: 12px 8px 0 16px; }
   header > svg { pointer-events: none; }
   .title { width: 30px; height: 28px; border: 0; border-radius: 4px; background: transparent; color: #b4b8be; display: grid; place-items: center; }
@@ -160,6 +225,17 @@
   .wide { flex: 1; padding: 11px 0; font-size: 14px; }
   .square { width: 44px; height: 100%; min-height: 42px; border-radius: 6px; border: 1px solid #44464c; background: transparent; display: grid; place-items: center; }
   .square:hover { background: var(--card); }
+  .ask { border: 1px solid var(--gold); }
+  .row { display: flex; gap: 8px; }
+  .quiet { border: 1px solid #44464c; border-radius: 6px; background: transparent; padding: 8px 12px; font-size: 13px; }
+  .quiet:hover { background: var(--panel); }
+  .code { font: 600 26px/1.2 ui-monospace, Consolas, monospace; letter-spacing: 3px; color: var(--gold-text); }
+  .rosters { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .rosters li { display: flex; align-items: center; gap: 6px; background: var(--card); border-radius: 6px; padding: 8px 10px; }
+  .rosters span { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 13px; }
+  .rosters small { color: var(--muted); font-size: 12px; }
+  .small-btn { padding: 5px 9px; font-size: 12px; }
+  .danger:hover { background: #c42b1c; border-color: #c42b1c; }
   .link { border: 0; background: none; color: var(--gold-text); text-decoration: underline; padding: 0; font-size: 12px; }
   .more { position: relative; }
   .menu { position: absolute; right: 0; bottom: calc(100% + 6px); width: 250px; background: var(--card); border: 1px solid var(--edge); border-radius: 8px; padding: 6px; display: flex; flex-direction: column; box-shadow: 0 10px 24px rgba(0, 0, 0, 0.4); }

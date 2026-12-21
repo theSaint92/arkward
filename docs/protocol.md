@@ -97,9 +97,14 @@ only if every record is well-formed and the records consume the payload exactly 
 See `crates/arkward-core/src/detect.rs`. On real captures this finds exactly the 5 achievement messages
 among 1500+ others, with no false matches.
 
-## 5. Upload (planned)
+## 5. Upload
 
-One upload per character login: the raw payloads of the matching messages, exactly as nineveh delivered
-them, gzipped (about 25 KB), plus capture time and client version. The server decodes and stores them.
-Endpoints under `/api/client/v1/` on arkward.lol: `pair/start`, `pair/poll`, `config`, `sync`, `update`.
-Not implemented yet.
+One upload per character login, `POST https://arkward.lol/api/upload` with the device token
+(`Authorization: Bearer …`): the raw payloads of the matching messages, base64, exactly as nineveh
+delivered them, plus the login time, the app version and the roster's owner number. The server decodes
+them itself; what the app decoded is only for its own display.
+
+A PC gets its device token by pairing: `POST /api/pair/start` returns a short code (shown in the app
+and on the approval page) and a long secret (kept by the app); the app polls `POST /api/pair/poll` with
+the secret until the player approves the code on arkward.lol. `POST /api/device/unpair` and
+`POST /api/roster/delete` undo pairing and a roster's upload.

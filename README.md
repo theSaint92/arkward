@@ -12,8 +12,13 @@ traffic nineveh sends to LOA Logs. It never connects to nineveh, LOA Logs or the
 anything to them, and never changes, delays or drops game packets. Neither LOA Logs nor the game can
 notice it.
 
-> Status: early development (milestone 2). The tray app reads your achievement list at character
-> login; uploading to arkward.lol is not implemented yet.
+> Status: early development. The tray app reads your achievement list at character login and, once
+> you connect this PC to your arkward.lol account, uploads it for the rosters you choose.
+
+**You decide what is uploaded.** Nothing is sent until you connect the PC to arkward.lol (you log in
+with Discord and approve a code the app shows), and then nothing of a roster until you answer
+*Connect* when the app asks about it. Until then only that roster's newest login is kept on your PC.
+You can stop uploading a roster at any time, or stop and delete everything arkward.lol has about it.
 
 ## Download
 

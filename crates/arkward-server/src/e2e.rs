@@ -197,6 +197,26 @@ async fn e2e_upload_two_real_logins() {
     );
     assert_eq!(count(&db, "SELECT count(*) FROM raw_file").await, 4);
 
+    // The app's "disconnect and delete": another account's device can't, the owner's can.
+    let forget = |t: &'static str| {
+        let app = app.clone();
+        async move {
+            let req = Request::post("/api/roster/delete")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {t}"))
+                .body(Body::from(
+                    json!({ "owner_key": newer.owner.unwrap().to_string() }).to_string(),
+                ))
+                .unwrap();
+            crate::router(app).oneshot(req).await.unwrap().status()
+        }
+    };
+    assert_eq!(forget("ard_other").await, StatusCode::NO_CONTENT);
+    assert_eq!(count(&db, "SELECT count(*) FROM roster").await, 1);
+    assert_eq!(forget(token).await, StatusCode::NO_CONTENT);
+    assert_eq!(count(&db, "SELECT count(*) FROM roster").await, 0);
+    assert_eq!(count(&db, "SELECT count(*) FROM roster_step").await, 0);
+
     // Deleting the account removes everything of it.
     sqlx::query("DELETE FROM account WHERE id = $1")
         .bind(account)

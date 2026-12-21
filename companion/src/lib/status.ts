@@ -13,6 +13,26 @@ export interface SyncSummary {
   at_ms: number;
 }
 
+/** Mirrors `RosterView` in src-tauri/src/cloud.rs. `key` is only an id between window and app. */
+export interface RosterView {
+  key: string;
+  completed_steps: number;
+  choice: 'connected' | 'declined' | null;
+  last_upload_ms: number | null;
+  /** A login is held for it: waiting for a yes/no, or for the network. */
+  waiting: boolean;
+}
+
+/** Mirrors `View` in src-tauri/src/cloud.rs. */
+export interface CloudView {
+  paired: boolean;
+  account: string | null;
+  pairing_code: string | null;
+  ask: RosterView | null;
+  rosters: RosterView[];
+  problem: string | null;
+}
+
 /** Mirrors `Status` in src-tauri/src/lib.rs. */
 export interface Status {
   state: SyncState;
@@ -25,6 +45,7 @@ export interface Status {
   update_ready: string | null;
   app_version: string;
   nineveh_port: number;
+  cloud: CloudView;
 }
 
 /** Asks the Rust side for the current status. Returns null when running in a plain browser (vite dev). */
@@ -47,4 +68,11 @@ export async function openLink(link: 'npcap' | 'site'): Promise<void> {
 /** The panel's More menu: check for updates (or install a ready one), or quit. */
 export async function panelAction(action: 'update' | 'quit' | 'hide' | 'logs'): Promise<void> {
   if (isTauri()) await invoke('panel_action', { action });
+}
+
+export type CloudAction = 'pair' | 'cancel' | 'unpair' | 'connect' | 'decline' | 'disconnect' | 'delete';
+
+/** arkward.lol buttons. Roster actions need the roster's key. */
+export async function cloudAction(action: CloudAction, key?: string): Promise<void> {
+  if (isTauri()) await invoke('cloud_action', { action, key: key ?? null });
 }

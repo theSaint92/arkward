@@ -92,6 +92,8 @@ fn router(app: App) -> Router {
         .route("/api/devices", get(pair::devices))
         .route("/api/devices/{id}", delete(pair::remove_device))
         .route("/api/upload", post(upload::upload))
+        .route("/api/roster/delete", post(upload::delete_roster))
+        .route("/api/device/unpair", post(upload::unpair))
         .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024))
         .layer(axum::middleware::map_response(security_headers))
         .with_state(app)

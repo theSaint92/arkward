@@ -9,6 +9,7 @@
 //! colour only while connected, menu text, tooltip) and any open window (event `status`).
 
 mod capture;
+mod cloud;
 mod log;
 mod updater;
 
@@ -72,6 +73,8 @@ pub struct Status {
     pub update_ready: Option<String>,
     pub app_version: &'static str,
     pub nineveh_port: u16,
+    /// arkward.lol: pairing, rosters, uploads. Filled in when the status is sent.
+    pub cloud: cloud::View,
     #[serde(skip)]
     capture: CaptureState,
     #[serde(skip)]
@@ -89,6 +92,7 @@ impl Status {
             update_ready: None,
             app_version: env!("CARGO_PKG_VERSION"),
             nineveh_port: port,
+            cloud: cloud::View::default(),
             capture: CaptureState::Starting,
             nineveh: capture::Nineveh::NotRunning,
         };
@@ -179,9 +183,36 @@ fn idle_icon(icon: &Image<'_>) -> Image<'static> {
     Image::new_owned(rgba, icon.width(), icon.height())
 }
 
+/// The status with the current arkward.lol part.
+fn current_status(app: &AppHandle) -> Status {
+    let mut s = app.state::<AppState>().status.lock().unwrap().clone();
+    s.cloud = app.state::<cloud::Cloud>().view();
+    s
+}
+
+/// Sends the current status to the window.
+pub(crate) fn emit_status(app: &AppHandle) {
+    let _ = app.emit("status", current_status(app));
+}
+
 #[tauri::command]
-fn get_status(state: tauri::State<'_, AppState>) -> Status {
-    state.status.lock().unwrap().clone()
+fn get_status(app: AppHandle) -> Status {
+    current_status(&app)
+}
+
+/// The window's arkward.lol buttons. `key` names a roster for connect/decline/disconnect/delete.
+#[tauri::command]
+fn cloud_action(app: AppHandle, action: &str, key: Option<String>) {
+    match (action, key) {
+        ("pair", _) => cloud::pair(&app),
+        ("cancel", _) => cloud::cancel_pairing(&app),
+        ("unpair", _) => cloud::unpair(&app),
+        (a @ ("connect" | "decline" | "disconnect" | "delete"), Some(k)) => {
+            cloud::decide(&app, &k, a)
+        }
+        _ => return,
+    }
+    emit_status(&app);
 }
 
 /// Whether the game is running (so an update must wait).
@@ -202,7 +233,7 @@ fn open_link(link: &str) {
 }
 
 /// Opens a web address or a folder.
-fn open_in_explorer(target: impl AsRef<std::ffi::OsStr>) {
+pub(crate) fn open_in_explorer(target: impl AsRef<std::ffi::OsStr>) {
     #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(target).spawn();
     #[cfg(not(windows))]
@@ -232,16 +263,14 @@ fn panel_action(app: AppHandle, action: &str) {
 
 /// Called by the updater once an update is downloaded and verified.
 pub(crate) fn update_ready(app: &AppHandle, version: &str) {
-    let status = {
-        let state = app.state::<AppState>();
-        let mut st = state.status.lock().unwrap();
-        st.update_ready = Some(version.to_string());
-        st.clone()
-    };
-    let _ = app.emit("status", &status);
+    app.state::<AppState>().status.lock().unwrap().update_ready = Some(version.to_string());
+    emit_status(app);
 }
 
 fn apply(app: &AppHandle, event: capture::Event) {
+    if let capture::Event::Login(snap) = &event {
+        cloud::login(app, snap);
+    }
     let state = app.state::<AppState>();
     let status = {
         let mut st = state.status.lock().unwrap();
@@ -294,13 +323,13 @@ fn apply(app: &AppHandle, event: capture::Event) {
         };
         let _ = tray.set_icon(Some(icon));
     }
-    let _ = app.emit("status", &status);
+    emit_status(app);
     updater::game_activity_changed(app, status.game_active);
 }
 
 /// Panel size (logical pixels) and gap to the screen edge, like Windows' own tray flyouts.
 const PANEL_WIDTH: f64 = 380.0;
-const PANEL_HEIGHT: f64 = 400.0;
+const PANEL_HEIGHT: f64 = 480.0;
 const PANEL_MARGIN: f64 = 12.0;
 
 /// Where the panel goes: next to the tray icon, inside the screen's work area (so above a bottom
@@ -427,6 +456,9 @@ pub fn run() {
                 icon_idle,
             });
             app.manage(updater::UpdateState::new(update));
+            let data = app.path().app_data_dir()?;
+            app.manage(cloud::Cloud::new(data));
+            cloud::spawn_retry(app.handle().clone());
             updater::spawn(app.handle().clone());
             let handle = app.handle().clone();
             capture::spawn(port, move |event| apply(&handle, event));
@@ -435,7 +467,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_status,
             open_link,
-            panel_action
+            panel_action,
+            cloud_action
         ])
         .build(tauri::generate_context!())
         .expect("failed to start Arkward Companion")
