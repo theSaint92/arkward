@@ -1,0 +1,131 @@
+<script lang="ts">
+  import { deleteRoster, devices, logout, loginUrl, myRosters, removeDevice, type Device, type Me, type MyRoster } from '../lib/api';
+  import { n, when } from '../lib/format';
+  import { go } from '../lib/router.svelte';
+
+  let { user }: { user: Me | null | undefined } = $props();
+  let pcs = $state<Device[] | null>(null);
+  let rosters = $state<MyRoster[] | null>(null);
+  let dangerOpen = $state(false);
+  /** The roster being deleted and the text typed to confirm it. */
+  let deleting = $state<MyRoster | null>(null);
+  let typed = $state('');
+  let message = $state<string | null>(null);
+
+  async function load() {
+    [pcs, rosters] = await Promise.all([devices(), myRosters()]);
+  }
+  $effect(() => {
+    if (user) load();
+  });
+
+  const label = (r: MyRoster) => r.characters.slice(0, 3).join(', ') || `Roster ${r.id}`;
+  /** To delete, the player types the roster's first character name (or its number). */
+  const confirmWord = (r: MyRoster) => r.characters[0] ?? String(r.id);
+
+  async function unpair(d: Device) {
+    await removeDevice(d.id);
+    message = `${d.name} was removed. It can't upload any more until it is linked again.`;
+    await load();
+  }
+
+  async function confirmDelete() {
+    if (!deleting) return;
+    const r = deleting;
+    await deleteRoster(r.id);
+    deleting = null;
+    typed = '';
+    message = `${label(r)} was deleted from arkward.lol. If a PC still uploads this roster, it comes back at its next login.`;
+    await load();
+  }
+
+  async function signOut() {
+    await logout();
+    location.href = '/';
+  }
+</script>
+
+{#if user === null}
+  <section class="card"><h1>Your account</h1><p class="muted">Log in to see your PCs and rosters.</p><p><a class="btn gold" href={loginUrl('/account')}>Log in with Discord</a></p></section>
+{:else if user}
+  <h1>Your account</h1>
+  {#if message}<p class="note" role="status">{message}</p>{/if}
+
+  <section class="card">
+    <div class="row"><h2>Profile</h2><button class="btn" onclick={signOut}>Log out</button></div>
+    <p class="muted">Logged in with Discord as <b>{user.name}</b>.</p>
+  </section>
+
+  <section class="card">
+    <h2>Your PCs</h2>
+    <p class="muted small">PCs running Arkward Companion that may upload to your account. Removing one stops its uploads at once.</p>
+    {#if pcs && pcs.length === 0}<p>No PCs yet. In Arkward Companion, click <b>Link to arkward.lol</b>.</p>{/if}
+    <ul class="rows">
+      {#each pcs ?? [] as d (d.id)}
+        <li>
+          <span><b>{d.name}</b><small class="muted">linked {when(d.paired_at)} · last upload {when(d.last_seen_at)}</small></span>
+          <button class="btn" onclick={() => unpair(d)}>Remove</button>
+        </li>
+      {/each}
+    </ul>
+  </section>
+
+  <section class="card">
+    <h2>Your rosters</h2>
+    {#if rosters && rosters.length === 0}<p class="muted">No rosters uploaded yet.</p>{/if}
+    <ul class="rows">
+      {#each rosters ?? [] as r (r.id)}
+        <li>
+          <span><a href="/roster/{r.id}"><b>{label(r)}</b></a><small class="muted">{n(r.completed_steps)} completed steps · last upload {when(r.last_upload_at)}</small></span>
+          <a class="btn" href="/roster/{r.id}">Open</a>
+        </li>
+      {/each}
+    </ul>
+  </section>
+
+  <section class="card danger">
+    <button class="toggle" aria-expanded={dangerOpen} onclick={() => (dangerOpen = !dangerOpen)}>
+      {dangerOpen ? '▾' : '▸'} Settings: delete data
+    </button>
+    {#if dangerOpen}
+      <p class="muted small">
+        Deleting a roster removes everything arkward.lol stores about it: its achievements, history and uploads.
+        This can't be undone. To stop future uploads too, choose <b>Skipped rosters</b> in Arkward Companion, or remove the PC above.
+      </p>
+      <ul class="rows">
+        {#each rosters ?? [] as r (r.id)}
+          <li>
+            <span><b>{label(r)}</b></span>
+            <button class="btn danger" onclick={() => { deleting = r; typed = ''; }}>Delete roster…</button>
+          </li>
+        {/each}
+      </ul>
+      {#if deleting}
+        <div class="confirm">
+          <label for="confirm">Type <b>{confirmWord(deleting)}</b> to delete {label(deleting)} for good:</label>
+          <input id="confirm" type="text" bind:value={typed} autocomplete="off" />
+          <div class="row">
+            <button class="btn danger" disabled={typed.trim() !== confirmWord(deleting)} onclick={confirmDelete}>Delete for good</button>
+            <button class="btn" onclick={() => (deleting = null)}>Cancel</button>
+          </div>
+        </div>
+      {/if}
+    {/if}
+  </section>
+  <p><button class="linkish" onclick={() => go('/')}>Back to the start</button></p>
+{/if}
+
+<style>
+  h1 { margin-bottom: 16px; }
+  section { display: grid; gap: 10px; margin-bottom: 16px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .rows { list-style: none; padding: 0; margin: 0; }
+  .rows li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .rows li:first-child { border-top: 0; }
+  .rows span { flex: 1; display: grid; }
+  .note { background: var(--card); border-left: 3px solid var(--gold); padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; }
+  .danger { border-color: #4a2f2c; }
+  .toggle { background: none; border: 0; padding: 0; text-align: left; font-weight: 600; color: var(--soft); min-height: 32px; }
+  .confirm { display: grid; gap: 8px; padding: 12px; background: var(--card); border-radius: 8px; }
+  .linkish { background: none; border: 0; padding: 0; color: var(--gold-text); text-decoration: underline; }
+</style>

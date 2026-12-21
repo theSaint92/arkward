@@ -24,3 +24,7 @@ Thumbs.db
 
 # Server data (raw uploads)
 /data/
+
+# Website build output and dependencies
+/web/build/
+/web/node_modules/

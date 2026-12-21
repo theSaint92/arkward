@@ -24,6 +24,8 @@ pub struct Config {
     pub discord_client_secret: String,
     /// Where raw upload files go (`ARKWARD_DATA_DIR`, default `data`).
     pub data_dir: std::path::PathBuf,
+    /// The built website (`ARKWARD_WEB_DIR`, default `web/build`).
+    pub web_dir: std::path::PathBuf,
 }
 
 impl Config {
@@ -38,6 +40,9 @@ impl Config {
             discord_client_secret: var("DISCORD_CLIENT_SECRET")?,
             data_dir: std::env::var("ARKWARD_DATA_DIR")
                 .unwrap_or_else(|_| "data".into())
+                .into(),
+            web_dir: std::env::var("ARKWARD_WEB_DIR")
+                .unwrap_or_else(|_| "web/build".into())
                 .into(),
         })
     }

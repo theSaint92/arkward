@@ -5,8 +5,8 @@
   let status = $state<Status | null>(null);
   let error = $state<string | null>(null);
   let menuOpen = $state(false);
-  /** The roster whose Disconnect choices are open. */
-  let rosterMenu = $state<string | null>(null);
+  /** The list of rosters the player said no to, opened from the More menu. */
+  let showSkipped = $state(false);
 
   const fmt = new Intl.NumberFormat();
   const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
@@ -29,15 +29,20 @@
   const sync = $derived(status?.last_sync ?? null);
   const cloud = $derived(status?.cloud ?? null);
 
-  function rosterLine(r: RosterView): string {
-    if (r.choice === 'declined') return 'Not uploaded';
-    if (r.waiting) return r.choice === 'connected' ? 'Waiting to upload' : 'Waiting for your answer';
-    if (r.last_upload_ms) return `Uploaded ${readAt(r.last_upload_ms)}`;
-    return 'Connected';
+  const uploading = $derived(cloud?.rosters.filter((r) => r.choice === 'connected') ?? []);
+  const skipped = $derived(cloud?.rosters.filter((r) => r.choice === 'declined') ?? []);
+
+  function rosterName(r: RosterView): string {
+    return r.character ?? `${fmt.format(r.completed_steps)} steps`;
   }
 
-  function roster(action: 'connect' | 'decline' | 'disconnect' | 'delete', key: string) {
-    rosterMenu = null;
+  function uploadLine(r: RosterView): string {
+    if (r.waiting) return 'Waiting to upload';
+    if (r.last_upload_ms) return `Uploaded ${readAt(r.last_upload_ms)}`;
+    return 'Uploads at the next login';
+  }
+
+  function roster(action: 'connect' | 'decline', key: string) {
     void cloudAction(action, key);
   }
 
@@ -61,9 +66,10 @@
     };
   });
 
-  function act(action: 'update' | 'quit' | 'logs' | 'unpair') {
+  function act(action: 'update' | 'quit' | 'logs' | 'unpair' | 'skipped') {
     menuOpen = false;
     if (action === 'unpair') void cloudAction('unpair');
+    else if (action === 'skipped') showSkipped = !showSkipped;
     else void panelAction(action);
   }
 </script>
@@ -96,7 +102,7 @@
     <section class="card"><p>Running in a browser: the status is only available inside Arkward Companion.</p></section>
   {:else if status.state === 'connected' && sync}
     <section class="card">
-      <p class="small">{sync.character ?? 'Last login'}, read {readAt(sync.at_ms)}</p>
+      <p class="small">Read on this PC: {sync.character ?? 'last login'}, {readAt(sync.at_ms)}</p>
       <div class="stats">
         <div><b>{fmt.format(sync.completed_steps)}</b><span>Completed steps</span></div>
         <div><b>{fmt.format(sync.achievements)}</b><span>Achievements</span></div>
@@ -120,11 +126,11 @@
   {#if cloud}
     {#if cloud.ask}
       <section class="card ask">
-        <h2>New roster: {cloud.ask.character ?? `${fmt.format(cloud.ask.completed_steps)} completed steps`}</h2>
-        <p>Upload its achievements to arkward.lol? Nothing is sent until you say yes.</p>
+        <h2>New roster: {rosterName(cloud.ask)} detected</h2>
+        <p>Should its data be uploaded to arkward.lol? Nothing of it is sent until you say yes.</p>
         <div class="row">
-          <button class="gold" onclick={() => roster('connect', cloud.ask!.key)}>Connect</button>
-          <button class="quiet" onclick={() => roster('decline', cloud.ask!.key)}>Not this one</button>
+          <button class="gold" onclick={() => roster('connect', cloud.ask!.key)}>Upload</button>
+          <button class="quiet" onclick={() => roster('decline', cloud.ask!.key)}>Not this roster</button>
         </div>
       </section>
     {:else if !cloud.paired}
@@ -134,28 +140,41 @@
           <div class="code">{cloud.pairing_code}</div>
           <button class="link" onclick={() => cloudAction('cancel')}>Cancel</button>
         {:else}
-          <p>Connect this PC to your arkward.lol account to see your achievements there. You choose which rosters are uploaded.</p>
-          <button class="gold" onclick={() => cloudAction('pair')}>Connect to arkward.lol</button>
+          <p>Link this PC to your arkward.lol account to see your achievements there. You choose which rosters are uploaded.</p>
+          <button class="gold" onclick={() => cloudAction('pair')}>Link to arkward.lol</button>
         {/if}
       </section>
     {/if}
 
-    {#if cloud.paired && cloud.rosters.some((r) => r.choice)}
-      <ul class="rosters">
-        {#each cloud.rosters.filter((r) => r.choice) as r (r.key)}
-          <li>
-            <span><b>{r.character ?? `${fmt.format(r.completed_steps)} steps`}</b><small>{rosterLine(r)}</small></span>
-            {#if r.choice === 'declined'}
-              <button class="quiet small-btn" onclick={() => roster('connect', r.key)}>Connect</button>
-            {:else if rosterMenu === r.key}
-              <button class="quiet small-btn" onclick={() => roster('disconnect', r.key)}>Stop uploading</button>
-              <button class="quiet small-btn danger" onclick={() => roster('delete', r.key)}>Stop and delete</button>
-            {:else}
-              <button class="quiet small-btn" onclick={() => (rosterMenu = r.key)}>Disconnect</button>
-            {/if}
-          </li>
-        {/each}
-      </ul>
+    {#if cloud.paired}
+      <p class="small">Linked to arkward.lol{cloud.account ? ` as ${cloud.account}` : ''}</p>
+      {#if uploading.length}
+        <ul class="rosters">
+          {#each uploading as r (r.key)}
+            <li><span><b>{rosterName(r)}</b><small>{uploadLine(r)}</small></span></li>
+          {/each}
+        </ul>
+      {/if}
+    {/if}
+
+    {#if showSkipped}
+      <section class="card">
+        <h2>Skipped rosters</h2>
+        {#if skipped.length}
+          <p>Rosters you chose not to upload. Nothing of them is sent.</p>
+          <ul class="rosters">
+            {#each skipped as r (r.key)}
+              <li>
+                <span><b>{rosterName(r)}</b><small>Not uploaded</small></span>
+                <button class="quiet small-btn" onclick={() => roster('connect', r.key)}>Upload this roster</button>
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <p>None. Every roster you were asked about is uploaded.</p>
+        {/if}
+        <button class="link" onclick={() => (showSkipped = false)}>Close</button>
+      </section>
     {/if}
 
     {#if cloud.problem}
@@ -188,7 +207,8 @@
           <button role="menuitem" onclick={() => act('update')}>Check for updates</button>
           <button role="menuitem" onclick={() => act('logs')}>Open log folder</button>
           {#if cloud?.paired}
-            <button role="menuitem" onclick={() => act('unpair')}>Disconnect this PC{cloud.account ? ` (${cloud.account})` : ''}</button>
+            <button role="menuitem" onclick={() => act('skipped')}>Skipped rosters{skipped.length ? ` (${skipped.length})` : ''}</button>
+            <button role="menuitem" onclick={() => act('unpair')}>Unlink this PC from arkward.lol</button>
           {/if}
           <button role="menuitem" onclick={() => act('quit')}>Quit Arkward Companion</button>
           <p>v{status?.app_version ?? ''} · only listens, never touches the game</p>
@@ -235,7 +255,6 @@
   .rosters span { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 13px; }
   .rosters small { color: var(--muted); font-size: 12px; }
   .small-btn { padding: 5px 9px; font-size: 12px; }
-  .danger:hover { background: #c42b1c; border-color: #c42b1c; }
   .link { border: 0; background: none; color: var(--gold-text); text-decoration: underline; padding: 0; font-size: 12px; }
   .more { position: relative; }
   .menu { position: absolute; right: 0; bottom: calc(100% + 6px); width: 250px; background: var(--card); border: 1px solid var(--edge); border-radius: 8px; padding: 6px; display: flex; flex-direction: column; box-shadow: 0 10px 24px rgba(0, 0, 0, 0.4); }

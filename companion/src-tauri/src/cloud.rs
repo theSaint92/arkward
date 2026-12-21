@@ -67,6 +67,9 @@ struct Held {
     login_at_ms: u64,
     #[serde(default)]
     character: Option<String>,
+    /// The roster's characters from the character-select screen.
+    #[serde(default)]
+    characters: Vec<String>,
     payloads: Vec<String>,
 }
 
@@ -243,6 +246,7 @@ pub fn login(app: &AppHandle, snap: &LoginSnapshot) {
     let held = Held {
         login_at_ms: now_ms(),
         character: snap.character.clone(),
+        characters: snap.roster_characters.clone(),
         payloads: snap
             .raw_payloads
             .iter()
@@ -305,6 +309,7 @@ async fn flush_now(app: &AppHandle) -> Result<(), String> {
                 "login_at_ms": held.login_at_ms,
                 "owner_key": key,
                 "character": held.character.as_ref().map(|n| json!({ "name": n })),
+                "characters": held.characters,
                 "payloads": held.payloads,
             }))
             .send()
@@ -327,9 +332,7 @@ async fn flush_now(app: &AppHandle) -> Result<(), String> {
                 // The PC was removed on the website.
                 let _ = set_token(None);
                 c.saved.lock().unwrap().account = None;
-                return Err(
-                    "this PC was disconnected on arkward.lol. Connect it again to upload.".into(),
-                );
+                return Err("this PC was unlinked on arkward.lol. Link it again to upload.".into());
             }
             409 => {
                 c.drop_held(&key);
@@ -409,7 +412,7 @@ pub fn pair(app: &AppHandle) {
             }
             if std::time::Instant::now() > deadline {
                 break Err(Some(
-                    "the code expired. Click Connect to get a new one.".to_string(),
+                    "the code expired. Click Link to arkward.lol to get a new one.".to_string(),
                 ));
             }
             let Ok(res) = c
@@ -437,7 +440,7 @@ pub fn pair(app: &AppHandle) {
                 }
                 _ => {
                     break Err(Some(
-                        "the code expired. Click Connect to get a new one.".into(),
+                        "the code expired. Click Link to arkward.lol to get a new one.".into(),
                     ))
                 }
             }
@@ -489,8 +492,8 @@ pub fn unpair(app: &AppHandle) {
     });
 }
 
-/// The player's answer for a roster: connect (upload from now on), decline, or disconnect and
-/// delete its data on arkward.lol.
+/// The player's answer for a roster: upload it (from now on, starting with its held login) or
+/// skip it. Deleting a roster's data is done on the website, not here.
 pub fn decide(app: &AppHandle, key: &str, action: &str) {
     let c = cloud(app);
     {
@@ -500,45 +503,15 @@ pub fn decide(app: &AppHandle, key: &str, action: &str) {
         };
         r.choice = Some(match action {
             "connect" => Choice::Connected,
-            "decline" | "disconnect" | "delete" => Choice::Declined,
+            "decline" => Choice::Declined,
             _ => return,
         });
         c.save(&saved);
     }
     log::line(&format!("roster {action}"));
-    match action {
-        "connect" => flush(app),
-        "delete" => {
-            c.drop_held(key);
-            let app = app.clone();
-            let key = key.to_string();
-            tauri::async_runtime::spawn(async move {
-                let c = cloud(&app);
-                let Some(t) = token() else { return };
-                let res = c
-                    .http
-                    .post(format!("{}/api/roster/delete", base_url()))
-                    .bearer_auth(t)
-                    .json(&json!({ "owner_key": key }))
-                    .send()
-                    .await;
-                match res {
-                    Ok(r) if r.status().is_success() => {
-                        log::line("roster deleted on arkward.lol");
-                        let mut saved = c.saved.lock().unwrap();
-                        if let Some(r) = saved.rosters.get_mut(&key) {
-                            r.last_upload_ms = None;
-                        }
-                        c.save(&saved);
-                    }
-                    _ => c.set_problem(Some(
-                        "couldn't delete the roster on arkward.lol. Try again, or remove it on the website."
-                            .into(),
-                    )),
-                }
-                crate::emit_status(&app);
-            });
-        }
-        _ => c.drop_held(key),
+    if action == "connect" {
+        flush(app);
+    } else {
+        c.drop_held(key);
     }
 }

@@ -31,6 +31,8 @@ use crate::util::{hash_token, ApiError, ApiResult, App};
 
 /// Days a decoded upload's raw bytes are kept.
 const RAW_DAYS: i32 = 14;
+/// Most characters one roster can have, with room to spare (the game allows 24 slots).
+const MAX_CHARACTERS: usize = 40;
 /// Most messages one upload may carry (a login sends about 5).
 const MAX_PAYLOADS: usize = 64;
 /// Version of the decoder that produced a diff, stored with it.
@@ -75,6 +77,9 @@ pub struct UploadBody {
     /// The roster's owner number as the app read it; must match what the server decodes.
     owner_key: String,
     character: Option<Character>,
+    /// All characters of the roster, from the character-select screen; empty if not seen.
+    #[serde(default)]
+    characters: Vec<String>,
     /// The raw nineveh messages of the login, base64.
     payloads: Vec<String>,
 }
@@ -116,22 +121,40 @@ pub async fn upload(
 
     let mut tx = app.db.begin().await?;
     let roster = roster_for(&mut tx, owner, device.account_id, snapshot.as_ref()).await?;
+    let clean = |n: &str| -> String { n.trim().chars().take(32).collect() };
+    let mut names: Vec<(String, String)> = body
+        .characters
+        .iter()
+        .take(MAX_CHARACTERS)
+        .map(|n| (String::new(), clean(n)))
+        .filter(|(_, n)| !n.is_empty())
+        .collect();
     if let Some(c) = &body.character {
-        let (region, name): (String, String) = (
-            c.region.trim().chars().take(16).collect(),
-            c.name.trim().chars().take(32).collect(),
-        );
-        if !name.is_empty() {
-            sqlx::query(
-                "INSERT INTO roster_character (roster_id, region, name) VALUES ($1, $2, $3)
-                 ON CONFLICT (roster_id, region, name) DO UPDATE SET last_seen_at = now()",
-            )
+        let c = (c.region.trim().chars().take(16).collect(), clean(&c.name));
+        if !c.1.is_empty() && !names.contains(&c) {
+            names.push(c);
+        }
+    }
+    if !body.characters.is_empty() {
+        // The character-select list is the whole roster: characters no longer on it were
+        // deleted or renamed.
+        let keep: Vec<&str> = names.iter().map(|(_, n)| n.as_str()).collect();
+        sqlx::query("DELETE FROM roster_character WHERE roster_id = $1 AND NOT (name = ANY($2))")
             .bind(roster.id)
-            .bind(region)
-            .bind(name)
+            .bind(&keep)
             .execute(&mut *tx)
             .await?;
-        }
+    }
+    for (region, name) in &names {
+        sqlx::query(
+            "INSERT INTO roster_character (roster_id, region, name) VALUES ($1, $2, $3)
+             ON CONFLICT (roster_id, region, name) DO UPDATE SET last_seen_at = now()",
+        )
+        .bind(roster.id)
+        .bind(region)
+        .bind(name)
+        .execute(&mut *tx)
+        .await?;
     }
 
     let login_at = body.login_at_ms as f64 / 1000.0;
@@ -752,39 +775,6 @@ async fn store_raw(
         let _ = std::fs::remove_file(app.cfg.data_dir.join(rel));
     }
     Ok(())
-}
-
-#[derive(Deserialize)]
-pub struct ForgetBody {
-    owner_key: String,
-}
-
-/// `POST /api/roster/delete` (device): "Disconnect and delete" in the app. Removes the roster
-/// and everything stored about it, if it belongs to the device's account.
-pub async fn delete_roster(
-    State(app): State<App>,
-    device: Device,
-    Json(body): Json<ForgetBody>,
-) -> ApiResult<StatusCode> {
-    let owner: u64 = body.owner_key.parse().map_err(|_| {
-        ApiError(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "owner_key is not a number",
-        )
-    })?;
-    let gone: Vec<i64> = sqlx::query_scalar(
-        "DELETE FROM roster WHERE owner_key = $1 AND account_id = $2 RETURNING id",
-    )
-    .bind(owner as i64)
-    .bind(device.account_id)
-    .fetch_all(&app.db)
-    .await?;
-    for id in gone {
-        let _ = std::fs::remove_dir_all(app.cfg.data_dir.join(format!("raw/{id}")));
-        tracing::info!(roster = id, "roster deleted by its owner");
-    }
-    // Deleting a roster that isn't there (or not this account's) answers the same: nothing left.
-    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `POST /api/device/unpair` (device): the app forgets its pairing; the token stops working.

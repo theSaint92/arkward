@@ -117,5 +117,4 @@ them itself; what the app decoded is only for its own display.
 
 A PC gets its device token by pairing: `POST /api/pair/start` returns a short code (shown in the app
 and on the approval page) and a long secret (kept by the app); the app polls `POST /api/pair/poll` with
-the secret until the player approves the code on arkward.lol. `POST /api/device/unpair` and
-`POST /api/roster/delete` undo pairing and a roster's upload.
+the secret until the player approves the code on arkward.lol. `POST /api/device/unpair` undoes pairing. A roster's data is deleted on the website.

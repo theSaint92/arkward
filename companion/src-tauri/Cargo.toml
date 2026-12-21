@@ -3,7 +3,7 @@ name = "arkward-companion"
 description = "Arkward Companion: syncs Lost Ark achievements from LOA Logs' nineveh to arkward.lol"
 # The app version: the only place it is set. Tauri, the installer, the updater and the release
 # workflow all read it from here.
-version = "0.1.7"
+version = "0.1.8"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

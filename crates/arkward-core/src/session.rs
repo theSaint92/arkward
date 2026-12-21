@@ -14,7 +14,7 @@
 use std::collections::VecDeque;
 
 use crate::achievements::{CompletedStep, ProgressList};
-use crate::character::{has_owner, single_name};
+use crate::character::{has_owner, names, roster_names, single_name, MAX_MESSAGE};
 use crate::detect::{classify, Detected};
 use serde::Serialize;
 
@@ -24,6 +24,11 @@ pub const IDLE_FINISH_MS: u64 = 3_000;
 const NAME_MAX_AGE_MS: u64 = 120_000;
 /// How many recent one-name messages are kept.
 const NAME_CANDIDATES: usize = 4;
+/// Character-list messages older than this before the login are ignored (the character-select
+/// screen may stay open a while).
+const LIST_MAX_AGE_MS: u64 = 30 * 60_000;
+/// How many recent several-name messages are kept as character-list candidates.
+const LIST_CANDIDATES: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LoginSnapshot {
@@ -33,6 +38,9 @@ pub struct LoginSnapshot {
     pub progress: Option<ProgressList>,
     /// The character that logged in, when the world-entry message was seen.
     pub character: Option<String>,
+    /// All characters of the roster, from the character-select screen, in the order seen.
+    /// Empty when those messages weren't seen.
+    pub roster_characters: Vec<String>,
     /// The matching payloads exactly as nineveh delivered them, in arrival order. This is what
     /// gets uploaded: the server decodes them itself.
     #[serde(skip)]
@@ -48,6 +56,8 @@ pub struct LoginCollector {
     pending_progress: Option<(u64, ProgressList, Vec<u8>)>,
     /// Recent messages with exactly one name: (time, name, payload), oldest first.
     names: VecDeque<(u64, String, Vec<u8>)>,
+    /// Recent messages with several names: (time, payload), oldest first.
+    lists: VecDeque<(u64, Vec<u8>)>,
 }
 
 impl LoginCollector {
@@ -59,12 +69,17 @@ impl LoginCollector {
     pub fn push(&mut self, now_ms: u64, payload: &[u8]) -> Option<LoginSnapshot> {
         let mut finished = self.poll(now_ms);
         let Some(detected) = classify(payload) else {
-            if payload.first() == Some(&4) {
+            if payload.first() == Some(&4) && payload.len() <= MAX_MESSAGE {
                 if let Some(name) = single_name(payload) {
                     if self.names.len() == NAME_CANDIDATES {
                         self.names.pop_front();
                     }
                     self.names.push_back((now_ms, name, payload.to_vec()));
+                } else if names(payload).len() >= 2 {
+                    if self.lists.len() == LIST_CANDIDATES {
+                        self.lists.pop_front();
+                    }
+                    self.lists.push_back((now_ms, payload.to_vec()));
                 }
             }
             return finished;
@@ -84,6 +99,7 @@ impl LoginCollector {
                         completed: Vec::new(),
                         progress: None,
                         character: None,
+                        roster_characters: Vec::new(),
                         raw_payloads: Vec::new(),
                         first_ms: now_ms,
                         last_ms: now_ms,
@@ -104,7 +120,27 @@ impl LoginCollector {
                             })
                             .map(|(_, n, _)| n.clone());
                     }
+                    if let Some(owner) = s.owner {
+                        let mut all: Vec<String> = Vec::new();
+                        for (t, p) in &self.lists {
+                            if now_ms.saturating_sub(*t) > LIST_MAX_AGE_MS {
+                                continue;
+                            }
+                            for n in roster_names(p, owner).into_iter().flatten() {
+                                if !all.contains(&n) {
+                                    all.push(n);
+                                }
+                            }
+                        }
+                        if let Some(c) = &s.character {
+                            if !all.is_empty() && !all.contains(c) {
+                                all.push(c.clone());
+                            }
+                        }
+                        s.roster_characters = all;
+                    }
                     self.names.clear();
+                    self.lists.clear();
                     s
                 });
                 snap.completed.extend(steps);

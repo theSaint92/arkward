@@ -4,6 +4,12 @@
 //! one character name, written as a u16 LE length in characters followed by UTF-16LE. Other messages
 //! with names either don't hold the owner number (chat, other players) or hold several names (the
 //! character-select list). No fixed offsets: patches move fields around.
+//!
+//! The roster's whole character list comes from the character-select messages: each holds
+//! several names, one per character record, and every record holds the owner number. So between
+//! any two neighbouring names there is the owner number. Messages that merely mention a few
+//! names (settings, chat) fail that test. Confirmed on two captures of a 15-character roster,
+//! before and after the 2026-12-16 patch moved the owner within the record.
 
 /// Longest name the game allows.
 const MAX_NAME: usize = 16;
@@ -13,6 +19,11 @@ pub const MAX_MESSAGE: usize = 16 * 1024;
 /// Every length-prefixed name in `payload`: first letter upper case, the rest lower case, 2 to 16
 /// letters (Lost Ark's naming rule).
 pub fn names(payload: &[u8]) -> Vec<String> {
+    names_at(payload).into_iter().map(|(_, s)| s).collect()
+}
+
+/// Like [`names`], with the byte range each name (length prefix included) takes.
+fn names_at(payload: &[u8]) -> Vec<(std::ops::Range<usize>, String)> {
     let mut out = Vec::new();
     let mut i = 0;
     while i + 2 <= payload.len() {
@@ -30,7 +41,7 @@ pub fn names(payload: &[u8]) -> Vec<String> {
                     .next()
                     .is_some_and(|c| c.is_alphabetic() && c.is_uppercase());
                 if first && cs.all(|c| c.is_alphabetic() && c.is_lowercase()) {
-                    out.push(s);
+                    out.push((i..end, s));
                     i = end;
                     continue;
                 }
@@ -48,6 +59,22 @@ pub fn single_name(payload: &[u8]) -> Option<String> {
     }
     let mut n = names(payload);
     (n.len() == 1).then(|| n.remove(0))
+}
+
+/// The characters of a character-list message of this roster: at least two names, with the
+/// owner number between every two neighbouring ones. `None` for any other message.
+pub fn roster_names(payload: &[u8], owner: u64) -> Option<Vec<String>> {
+    if payload.len() > MAX_MESSAGE {
+        return None;
+    }
+    let found = names_at(payload);
+    if found.len() < 2 {
+        return None;
+    }
+    let between_each = found
+        .windows(2)
+        .all(|w| has_owner(&payload[w[0].0.end..w[1].0.start], owner));
+    between_each.then(|| found.into_iter().map(|(_, s)| s).collect())
 }
 
 /// Whether `payload` holds the owner number (u64 LE).
@@ -80,6 +107,22 @@ mod tests {
         assert_eq!(single_name(&p), Some("Mokokoseed".into()));
         p.extend(name("Secondone"));
         assert_eq!(single_name(&p), None);
+    }
+
+    #[test]
+    fn roster_list_needs_the_owner_between_names() {
+        let owner = 0x1122_3344_5566_7788u64;
+        let rec = |n: &str| [&name(n)[..], &[0; 5], &owner.to_le_bytes(), &[0; 3]].concat();
+        let list = [vec![4u8, 0], rec("Alpha"), rec("Bravo"), rec("Charlie")].concat();
+        assert_eq!(
+            roster_names(&list, owner),
+            Some(vec!["Alpha".into(), "Bravo".into(), "Charlie".into()])
+        );
+        // Two names side by side (a settings message): not a character list.
+        let settings = [vec![4u8], name("Enabled"), name("Client"), rec("Alpha")].concat();
+        assert_eq!(roster_names(&settings, owner), None);
+        // Another roster's list.
+        assert_eq!(roster_names(&list, 7), None);
     }
 
     #[test]

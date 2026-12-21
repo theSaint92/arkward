@@ -202,16 +202,14 @@ fn get_status(app: AppHandle) -> Status {
     current_status(&app)
 }
 
-/// The window's arkward.lol buttons. `key` names a roster for connect/decline/disconnect/delete.
+/// The window's arkward.lol buttons. `key` names a roster to upload (connect) or skip (decline).
 #[tauri::command]
 fn cloud_action(app: AppHandle, action: &str, key: Option<String>) {
     match (action, key) {
         ("pair", _) => cloud::pair(&app),
         ("cancel", _) => cloud::cancel_pairing(&app),
         ("unpair", _) => cloud::unpair(&app),
-        (a @ ("connect" | "decline" | "disconnect" | "delete"), Some(k)) => {
-            cloud::decide(&app, &k, a)
-        }
+        (a @ ("connect" | "decline"), Some(k)) => cloud::decide(&app, &k, a),
         _ => return,
     }
     emit_status(&app);

@@ -12,6 +12,7 @@
 //!   "completed_steps": 3091,
 //!   "progress_entries": 303,
 //!   "character": "Name",
+//!   "roster_characters": 15,
 //!   "progress": [ { "achievement_id": 6130335, "step": 3, "values": [50] } ]
 //! }
 //!
@@ -69,6 +70,15 @@ fn real_capture_is_consistent() {
     }
     if let Some(n) = expect["completed_steps"].as_u64() {
         assert_eq!(s.completed.len() as u64, n, "completed steps");
+    }
+    if let Some(n) = expect["roster_characters"].as_u64() {
+        assert_eq!(s.roster_characters.len() as u64, n, "roster characters");
+        if let Some(c) = &s.character {
+            assert!(
+                s.roster_characters.contains(c),
+                "logged-in character is in the list"
+            );
+        }
     }
     if let Some(name) = expect["character"].as_str() {
         assert_eq!(s.character.as_deref(), Some(name), "character");

@@ -72,7 +72,7 @@ export async function panelAction(action: 'update' | 'quit' | 'hide' | 'logs'): 
   if (isTauri()) await invoke('panel_action', { action });
 }
 
-export type CloudAction = 'pair' | 'cancel' | 'unpair' | 'connect' | 'decline' | 'disconnect' | 'delete';
+export type CloudAction = 'pair' | 'cancel' | 'unpair' | 'connect' | 'decline';
 
 /** arkward.lol buttons. Roster actions need the roster's key. */
 export async function cloudAction(action: CloudAction, key?: string): Promise<void> {
