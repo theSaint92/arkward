@@ -387,7 +387,7 @@ pub fn pair(app: &AppHandle) {
         *c.pairing_code.lock().unwrap() = Some(p.code.clone());
         c.set_problem(None);
         crate::emit_status(&app);
-        crate::open_in_explorer(&p.verify_url);
+        crate::open_url(&p.verify_url);
 
         let deadline = std::time::Instant::now() + Duration::from_secs(p.expires_in);
         let outcome = loop {

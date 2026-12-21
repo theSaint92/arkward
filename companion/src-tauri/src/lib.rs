@@ -229,15 +229,27 @@ fn open_link(link: &str) {
         "site" => "https://arkward.lol",
         _ => return,
     };
-    open_in_explorer(url);
+    open_url(url);
 }
 
-/// Opens a web address or a folder.
+/// Opens a folder in File Explorer.
 pub(crate) fn open_in_explorer(target: impl AsRef<std::ffi::OsStr>) {
     #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(target).spawn();
     #[cfg(not(windows))]
     let _ = target;
+}
+
+/// Opens a web address in the default browser. Not through `explorer`: it mistakes an address
+/// with a query string (`/pair?code=…`) for a path and opens a folder instead.
+pub(crate) fn open_url(url: &str) {
+    if !url.starts_with("https://") {
+        return;
+    }
+    #[cfg(windows)]
+    let _ = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn();
 }
 
 /// The panel's "More" menu: the same actions as the tray menu.
