@@ -14,11 +14,19 @@ export function gameDate(s: string): string {
   return y && m && day ? date.format(new Date(y, m - 1, day)) : s;
 }
 
-/** The target in an objective line like "Use Black Mist 100 times", if it has one. */
-export function target(objective: string): number | null {
-  const all = objective.match(/\d[\d,]*/g);
-  const last = all?.at(-1);
-  return last ? Number(last.replace(/,/g, '')) : null;
+/**
+ * The target in an objective line or description: "Use Black Mist 100 times" → 100, "Catch 750
+ * fish … with 5 stacks" → 750, "Reach 1,500 accumulated login days" → 1500, "Mount the Red
+ * Ladybug" → 1 (once). None where the counter isn't a count (PvP ranks) or codex lost the number
+ * ("Level 3 or higher  time(s)").
+ */
+export function target(text: string): number | null {
+  if (/\bin PvP\b/.test(text)) return null;
+  const times = text.match(/(\d[\d,]*)\s+times?\b/);
+  if (times) return Number(times[1]!.replace(/,/g, ''));
+  if (/\s{2,}times?\b/.test(text)) return null;
+  const first = text.match(/\d[\d,]*(?!\d|,\d|st|nd|rd|th)/);
+  return first ? Number(first[0].replace(/,/g, '')) : 1;
 }
 
 /**

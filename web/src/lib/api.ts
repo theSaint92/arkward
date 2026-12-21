@@ -14,6 +14,8 @@ export interface CatalogEntry {
   description: string | null;
   objectives: string[];
   xp: number | null;
+  /** 0 normal (grey), 1 uncommon (green), 2 rare (blue); null if codex doesn't say. */
+  grade: number | null;
 }
 
 /** [achievement id, step, "YYYY-MM-DD HH:MM" in the game's clock] */

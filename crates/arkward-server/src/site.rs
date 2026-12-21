@@ -20,23 +20,27 @@ type CatalogRow = (
     Option<String>,
     Vec<String>,
     Option<i32>,
+    Option<i16>,
 );
 
 /// `GET /api/catalog`: every achievement codex knows (removed ones left out). The same for
 /// everyone, so browsers cache it for an hour.
 pub async fn catalog(State(app): State<App>) -> ApiResult<Response> {
     let rows: Vec<CatalogRow> = sqlx::query_as(
-        "SELECT id, name, category, subcategory, icon, description, objectives, roster_xp
+        "SELECT id, name, category, subcategory, icon, description, objectives, roster_xp, grade
          FROM achievement WHERE removed_at IS NULL ORDER BY list_order",
     )
     .fetch_all(&app.db)
     .await?;
     let list: Vec<Value> = rows
         .into_iter()
-        .map(|(id, name, category, sub, icon, desc, objectives, xp)| {
-            json!({ "id": id, "name": name, "category": category, "subcategory": sub,
-                    "icon": icon, "description": desc, "objectives": objectives, "xp": xp })
-        })
+        .map(
+            |(id, name, category, sub, icon, desc, objectives, xp, grade)| {
+                json!({ "id": id, "name": name, "category": category, "subcategory": sub,
+                    "icon": icon, "description": desc, "objectives": objectives, "xp": xp,
+                    "grade": grade })
+            },
+        )
         .collect();
     Ok((
         [(header::CACHE_CONTROL, "public, max-age=3600")],

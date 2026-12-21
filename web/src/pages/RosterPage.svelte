@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { catalog, roster, HttpError, type CatalogEntry, type Roster } from '../lib/api';
+  import Grade from '../lib/Grade.svelte';
   import { gameDate, n, target, tidy, when } from '../lib/format';
 
   let { id }: { id: number } = $props();
@@ -82,7 +83,9 @@
     return values.map((v, i) => {
       const line =
         obj.length === values.length && values.length > 1 ? obj[i] : values.length === 1 ? obj[step - 1] : undefined;
-      const t = line ? target(line) : null;
+      // No objective line (e.g. "Reach 1,500 accumulated login days"): the description says it.
+      const goal = line ?? (values.length === 1 && !obj.length ? it.info?.description || undefined : undefined);
+      const t = goal ? target(goal) : null;
       return { label: line ? tidy(line) : values.length > 1 ? `Counter ${i + 1}` : 'Progress', value: v, target: t };
     });
   }
@@ -132,7 +135,7 @@
           {/if}
           <div class="body">
             <div class="title">
-              <b>{it.info?.name || `Achievement #${it.id}`}</b>
+              <b class="name grade{it.info?.grade ?? ''}"><Grade grade={it.info?.grade} />{it.info?.name || `Achievement #${it.id}`}</b>
               {#if it.info?.subcategory}<span class="muted small">{it.info.subcategory}</span>{/if}
             </div>
             {#if it.info?.description}<p class="soft small">{tidy(it.info.description)}</p>{/if}
@@ -179,6 +182,10 @@
   .item { display: flex; gap: 14px; padding: 12px 14px; }
   .item img, .noicon { width: 48px; height: 48px; border-radius: 6px; flex: none; background: var(--card); }
   .body { display: grid; gap: 4px; flex: 1; }
+  .name { display: inline-flex; align-items: center; gap: 6px; }
+  /* Name colours as in game: uncommon green, rare blue; normal stays white. */
+  .grade1 { color: #8fd14f; }
+  .grade2 { color: #4cb4f5; }
   .title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
   .soft { color: var(--soft); }
   .done { color: var(--ok); }

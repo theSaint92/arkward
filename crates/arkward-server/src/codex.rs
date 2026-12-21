@@ -2,10 +2,16 @@
 //! lostarkcodex. `--seed` takes known-good descriptions (loatools' hidden-achievements.json) for
 //! achievements the catalog doesn't have yet, so a first import doesn't store codex's damaged texts.
 //!
-//! Run hourly. Each run first compares a cheap change signal (codex's latest news entry and the
-//! size of its achievement list) with the last import and stops if neither moved. Otherwise it
-//! reads the whole list (one request), every achievement's detail page (description, sub-category,
-//! objective lines), downloads icons it doesn't have yet, and writes everything in one transaction.
+//! Run hourly. Each run first compares a cheap change signal (codex's latest news entry, the
+//! size of its achievement list and a fingerprint of the list) with the last import and stops if
+//! none moved. Otherwise it
+//! reads the whole list (one request), then detail pages (description, sub-category, objective
+//! lines) only where needed: achievements that are new or changed in the list, never read, plus
+//! the [`REFRESH_PER_RUN`] longest unchecked of those older than [`REFRESH_AFTER_DAYS`] (sooner,
+//! [`DAMAGED_RECHECK_DAYS`], for texts that look damaged, so codex's fixes arrive). `--force`
+//! ignores the change signal and re-reads every damaged-looking page. It
+//! downloads icons it doesn't have yet and writes everything in one transaction. One page a
+//! second: codex is a fan site, and a full crawl of it is 2,300 pages.
 //!
 //! Guards, learned from the loatools crawler:
 //! - codex sometimes answers with a loading page instead of data: the run is skipped, not failed;
@@ -27,7 +33,13 @@ const BASE: &str = "https://lostarkcodex.com";
 const LIST_URL: &str = "https://lostarkcodex.com/query.php?a=achievements&l=us";
 const HOME_URL: &str = "https://lostarkcodex.com/us/";
 /// Pause between page requests, to stay a polite visitor.
-const DELAY: Duration = Duration::from_millis(100);
+const DELAY: Duration = Duration::from_secs(1);
+/// Detail pages re-read per run on top of new and changed achievements.
+const REFRESH_PER_RUN: usize = 100;
+/// Details older than this are due for a re-read.
+const REFRESH_AFTER_DAYS: i32 = 30;
+/// Stored texts that look damaged are re-read this often, to pick up codex's fixes.
+const DAMAGED_RECHECK_DAYS: i32 = 7;
 /// A list this much smaller than the stored catalog is treated as broken, not as removals.
 const MIN_LIST_SHARE: f64 = 0.9;
 
@@ -43,18 +55,21 @@ re!(
 );
 re!(ICON, r#"src="/icons/([^"]+)""#);
 re!(NAME, r#"<b><span[^>]*></span>([^<]+)</b>"#);
+re!(GRADE, r#"\bitem_grade_(\d+)\b"#);
 re!(VIRTUE, r#"title="(\w+)"[^>]*>\s*\+(\d+)"#);
 re!(XP, r"(\d+)\s*XP");
 re!(TAG, r"<[^>]+>");
 re!(BR, r"(?i)<br\s*/?>");
 re!(HR, r#"<hr class="tooltiphr">"#);
 re!(OBJECT, r"\s*\(OBJECT #\d+\)");
+// Codex's text for achievements it has no text for: "name_80000004", "obj_80000004_1".
+re!(PLACEHOLDER, r"^(name|desc|obj)_\d+(_\d+)*$");
 re!(EMPTY_PARENS, r"\s*\(\s*\)|\s*\($");
 re!(GAP, r"\s{2,}");
 re!(DANGLING_S, r"(^|\s)'s\b");
 re!(DANGLING_END, r"\b(from|with|while|by|of|to|at|in|on)$");
 re!(SINGLE_WORD, r"^\S+$");
-/// A step's reward line among the objectives, e.g. "(520 XP)".
+// A step's reward line among the objectives, e.g. "(520 XP)".
 re!(XP_LINE, r"^\(\d+ XP\)$");
 
 /// Whether a text from codex lost a name the game inserts by reference.
@@ -111,7 +126,12 @@ fn decode_entities(s: &str) -> String {
 fn clean_line(html: &str) -> String {
     let t = decode_entities(&TAG.replace_all(html, ""));
     let t = OBJECT.replace_all(&t, "");
-    EMPTY_PARENS.replace_all(&t, "").trim().to_string()
+    let t = EMPTY_PARENS.replace_all(&t, "").trim().to_string();
+    if PLACEHOLDER.is_match(&t) {
+        String::new()
+    } else {
+        t
+    }
 }
 
 /// One achievement from codex's list.
@@ -123,15 +143,21 @@ pub struct ListEntry {
     pub icon: Option<String>,
     pub virtue: Option<(String, i16)>,
     pub roster_xp: Option<i32>,
+    /// 0 normal (grey hexagon in game), 1 uncommon (green), 2 rare (blue).
+    pub grade: Option<i16>,
+    /// Codex has no name for it yet, only a placeholder ("name_80000004"); `name` is empty.
+    pub untitled: bool,
 }
 
 pub fn parse_list_row(row: &[serde_json::Value]) -> Option<ListEntry> {
     let text = |i: usize| row.get(i).and_then(|v| v.as_str()).unwrap_or("");
     let id = i32::try_from(row.first()?.as_i64()?).ok()?;
-    let name = NAME
+    let raw = NAME
         .captures(text(2))
-        .map(|c| decode_entities(c[1].trim()))
-        .unwrap_or_else(|| clean_line(text(2)));
+        .map(|c| decode_entities(&TAG.replace_all(&c[1], "")))
+        .unwrap_or_else(|| decode_entities(&TAG.replace_all(text(2), "")));
+    let untitled = PLACEHOLDER.is_match(raw.trim());
+    let name = clean_line(&raw);
     Some(ListEntry {
         id,
         name,
@@ -141,6 +167,8 @@ pub fn parse_list_row(row: &[serde_json::Value]) -> Option<ListEntry> {
             .captures(text(4))
             .and_then(|c| Some((c[1].to_string(), c[2].parse().ok()?))),
         roster_xp: XP.captures(text(5)).and_then(|c| c[1].parse().ok()),
+        grade: GRADE.captures(text(2)).and_then(|c| c[1].parse().ok()),
+        untitled,
     })
 }
 
@@ -180,6 +208,8 @@ pub fn parse_details(page: &str) -> Option<Details> {
                 .collect::<Vec<_>>()
         });
     if let Some(desc) = texts.next() {
+        // Codex puts the first step's reward ("(520 XP)") in the description section too.
+        let desc: Vec<String> = desc.into_iter().filter(|l| !XP_LINE.is_match(l)).collect();
         if !desc.is_empty() {
             d.description = Some(desc.join(" "));
         }
@@ -227,6 +257,10 @@ impl Log {
 struct Stored {
     description: Option<String>,
     objectives: Vec<String>,
+    /// What the list said last time: (name, category, icon).
+    listed: Option<(String, String, Option<String>)>,
+    /// Days since the detail page was read; None if never.
+    details_age: Option<i32>,
 }
 
 /// Descriptions by id from a loatools `hidden-achievements.json`.
@@ -245,6 +279,14 @@ fn read_seed(path: &Path) -> Result<HashMap<i32, String>, String> {
             (!looks_damaged(d)).then(|| (id, d.to_string()))
         })
         .collect())
+}
+
+/// FNV-1a: a stable fingerprint (unlike std's hasher, the same across Rust versions).
+fn fingerprint(bytes: &[u8]) -> String {
+    let h = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{h:016x}")
 }
 
 pub async fn run(
@@ -296,33 +338,40 @@ pub async fn run(
         .captures(&home)
         .map(|c| format!("{} {}", clean_line(&c[1]), clean_line(&c[2])))
         .unwrap_or_default();
-    let last: Option<(String, i32)> = sqlx::query_as(
-        "SELECT news, list_count FROM codex_import WHERE outcome = 'applied' ORDER BY id DESC LIMIT 1",
+    let hash = fingerprint(list_text.as_bytes());
+    let last: Option<(String, i32, String)> = sqlx::query_as(
+        "SELECT news, list_count, list_hash FROM codex_import WHERE outcome = 'applied' ORDER BY id DESC LIMIT 1",
     )
     .fetch_optional(db)
     .await
     .map_err(|e| e.to_string())?;
     let count = rows.len() as i32;
-    if !force && last.as_ref() == Some(&(news.clone(), count)) {
+    if !force && last.as_ref() == Some(&(news.clone(), count, hash.clone())) {
         log.line(&format!(
-            "No change in news or achievement count (count {count})."
+            "No change in news or achievement list (count {count})."
         ));
         return Ok(());
     }
     log.line(&match (&last, force) {
         (_, true) => format!("Forced import. Achievement count {count}."),
         (None, _) => format!("First import. Achievement count {count}."),
-        (Some((n, c)), _) => format!(
-            "Change detected: news {:?} -> {news:?}, achievement count {c} -> {count}.",
-            n
+        (Some((n, c, h)), _) => format!(
+            "Change detected: news {:?} -> {news:?}, achievement count {c} -> {count}{}.",
+            n,
+            if *h != hash {
+                ", list contents changed"
+            } else {
+                ""
+            }
         ),
     });
     let import_id: i32 = sqlx::query_scalar(
-        "INSERT INTO codex_import (forced, news, list_count, outcome) VALUES ($1, $2, $3, 'running') RETURNING id",
+        "INSERT INTO codex_import (forced, news, list_count, list_hash, outcome) VALUES ($1, $2, $3, $4, 'running') RETURNING id",
     )
     .bind(force)
     .bind(&news)
     .bind(count)
+    .bind(&hash)
     .fetch_one(db)
     .await
     .map_err(|e| e.to_string())?;
@@ -342,7 +391,8 @@ pub async fn run(
     for row in rows {
         match row.as_array().and_then(|r| parse_list_row(r)) {
             Some(e) => {
-                if e.name.is_empty() {
+                // A placeholder is codex saying it has no text: not a sign of a changed layout.
+                if e.name.is_empty() && !e.untitled {
                     problems.push(format!("[{}] empty name", e.id));
                 }
                 if e.icon.is_none() {
@@ -385,19 +435,32 @@ pub async fn run(
     }
 
     // 3. Detail pages.
-    let stored: HashMap<i32, Stored> = sqlx::query_as::<_, (i32, Option<String>, Vec<String>)>(
-        "SELECT id, description, objectives FROM achievement",
+    type StoredRow = (
+        i32,
+        Option<String>,
+        Vec<String>,
+        String,
+        String,
+        Option<String>,
+        Option<i32>,
+    );
+    let stored: HashMap<i32, Stored> = sqlx::query_as::<_, StoredRow>(
+        "SELECT id, description, objectives, name, category, icon,
+                (extract(epoch FROM now() - details_at) / 86400)::int
+         FROM achievement",
     )
     .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?
     .into_iter()
-    .map(|(id, description, objectives)| {
+    .map(|(id, description, objectives, name, category, icon, age)| {
         (
             id,
             Stored {
                 description,
                 objectives,
+                listed: Some((name, category, icon)),
+                details_age: age,
             },
         )
     })
@@ -411,6 +474,8 @@ pub async fn run(
                 Stored {
                     description: Some(d),
                     objectives: Vec::new(),
+                    listed: None,
+                    details_age: None,
                 }
             });
         }
@@ -418,12 +483,44 @@ pub async fn run(
             "Seed: {used} known-good descriptions for achievements not in the catalog yet."
         ));
     }
+    // Which detail pages to read: new, changed in the list, or never read; then the oldest ones.
+    let mut due: Vec<&ListEntry> = Vec::new();
+    let mut stale: Vec<(i32, &ListEntry)> = Vec::new();
+    for e in &entries {
+        let old = stored.get(&e.id);
+        let listed = old.and_then(|o| o.listed.as_ref());
+        let changed = listed.is_none_or(|(name, category, icon)| {
+            (name != &e.name && !e.name.is_empty()) || category != &e.category || icon != &e.icon
+        });
+        let damaged = old.is_some_and(|o| {
+            o.description.as_deref().is_some_and(looks_damaged)
+                || o.objectives.iter().any(|l| objective_damaged(l))
+        });
+        match old.and_then(|o| o.details_age) {
+            _ if changed => due.push(e),
+            None => due.push(e),
+            Some(_) if damaged && force => due.push(e),
+            // Damaged texts first in the re-check queue: codex is fixing them.
+            Some(age) if damaged && age >= DAMAGED_RECHECK_DAYS => stale.push((age + 10_000, e)),
+            Some(age) if age >= REFRESH_AFTER_DAYS => stale.push((age, e)),
+            Some(_) => {}
+        }
+    }
+    stale.sort_by_key(|(age, _)| std::cmp::Reverse(*age));
+    let refresh = stale.len().min(REFRESH_PER_RUN);
+    due.extend(stale.into_iter().take(REFRESH_PER_RUN).map(|(_, e)| e));
+    log.line(&format!(
+        "Detail pages to read: {} ({} new, changed or damaged, {refresh} due for a re-check).",
+        due.len(),
+        due.len() - refresh
+    ));
+
     let mut details: HashMap<i32, Details> = HashMap::new();
     let mut failed = 0usize;
     let mut kept = Vec::new();
-    for (i, e) in entries.iter().enumerate() {
+    for (i, e) in due.iter().enumerate() {
         if i > 0 && i % 250 == 0 {
-            println!("  … {i}/{} detail pages", entries.len());
+            println!("  … {i}/{} detail pages", due.len());
         }
         let page = get(format!("{BASE}/us/achievement/{}/", e.id)).await;
         tokio::time::sleep(DELAY).await;
@@ -456,10 +553,10 @@ pub async fn run(
         }
         details.insert(e.id, d);
     }
-    if failed * 20 > entries.len() {
+    if failed * 20 > due.len() {
         log.line(&format!(
             "ABORTED: {failed} of {} detail pages could not be read. Nothing written.",
-            entries.len()
+            due.len()
         ));
         return abort("too many detail pages failed".into()).await;
     }
@@ -497,14 +594,16 @@ pub async fn run(
         let d = details.get(&e.id);
         let (inserted,): (bool,) = sqlx::query_as(
             r#"INSERT INTO achievement (id, name, category, subcategory, icon, description, objectives,
-                   virtue, virtue_value, roster_xp, list_order, details_at, removed_at, updated_at)
+                   virtue, virtue_value, roster_xp, list_order, details_at, removed_at, updated_at, grade)
                VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, '{}'), $8, $9, $10, $11,
-                       CASE WHEN $12 THEN now() END, NULL, now())
+                       CASE WHEN $12 THEN now() END, NULL, now(), $13)
                ON CONFLICT (id) DO UPDATE SET
-                   name = CASE WHEN EXCLUDED.name = '' THEN achievement.name ELSE EXCLUDED.name END,
+                   name = CASE WHEN EXCLUDED.name = '' AND achievement.name !~ '^(name|desc|obj)_[0-9_]+$'
+                                THEN achievement.name ELSE EXCLUDED.name END,
                    category = EXCLUDED.category, icon = COALESCE(EXCLUDED.icon, achievement.icon),
                    virtue = EXCLUDED.virtue, virtue_value = EXCLUDED.virtue_value,
                    roster_xp = EXCLUDED.roster_xp, list_order = EXCLUDED.list_order, removed_at = NULL,
+                   grade = EXCLUDED.grade,
                    subcategory = CASE WHEN $12 THEN EXCLUDED.subcategory ELSE achievement.subcategory END,
                    description = CASE WHEN $12 THEN EXCLUDED.description ELSE achievement.description END,
                    objectives = CASE WHEN $12 THEN EXCLUDED.objectives ELSE achievement.objectives END,
@@ -529,6 +628,7 @@ pub async fn run(
         .bind(e.roster_xp)
         .bind(order as i32)
         .bind(d.is_some())
+        .bind(e.grade)
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
@@ -619,6 +719,8 @@ mod tests {
         assert_eq!(clean_line("Feel Armen's pain ("), "Feel Armen's pain");
         assert_eq!(clean_line("Do it (OBJECT #12) now"), "Do it now");
         assert_eq!(clean_line("Caliligos&#39;s &amp; co"), "Caliligos's & co");
+        assert_eq!(clean_line("name_80000004"), "");
+        assert_eq!(clean_line("obj_80000004_1"), "");
     }
 
     #[test]
@@ -640,8 +742,14 @@ mod tests {
                 icon: Some("achieve_14_58.webp".into()),
                 virtue: Some(("Wisdom".into(), 3)),
                 roster_xp: Some(520),
+                grade: Some(0),
+                untitled: false,
             })
         );
+        let mut placeholder = row.clone();
+        placeholder[2] = serde_json::json!("<a href=\"/us/achievement/80000004/\" class=\"qtooltip item_grade_0\"><b><span></span>name_80000004</b></a>");
+        let e = parse_list_row(&placeholder).unwrap();
+        assert!(e.untitled && e.name.is_empty());
     }
 
     #[test]
@@ -650,7 +758,7 @@ mod tests {
 <span class="category_text">Achievement</span><br>Character > Class: Assassin<br></td></tr>
 <tr><td colspan="2">
 <hr class="tooltiphr">
-Use the following Reaper skills<br>Use the following Reaper skills<br>
+Use the following Reaper skills<br>Use the following Reaper skills<br> (520 XP)
 <hr class="tooltiphr">Use Distortion 100 times<br>Use Black Mist 100 times<br>
 <hr class="tooltiphr">Reward:
 <br><div>520</div> - Roster XP
