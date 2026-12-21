@@ -10,9 +10,17 @@
 //! any two neighbouring names there is the owner number. Messages that merely mention a few
 //! names (settings, chat) fail that test. Confirmed on two captures of a 15-character roster,
 //! before and after the 2026-12-16 patch moved the owner within the record.
+//!
+//! Some other messages pass it too (Power Pass characters, a list repeating one name, one with
+//! the stronghold's name). What sets the character records apart is their size: each carries the
+//! character's gear, 650 to 870 bytes apart in both captures, against 72 to 190 for the others.
+//! So names must lie at least [`MIN_RECORD`] bytes apart, and none may repeat. The game sends the
+//! list only on the character-select screen after choosing a server, not on a character swap.
 
 /// Longest name the game allows.
 const MAX_NAME: usize = 16;
+/// Smallest distance between two names of the character-select list (observed: 658 to 868).
+const MIN_RECORD: usize = 400;
 /// Bigger messages are never the world-entry one (observed: about 1.5 KB).
 pub const MAX_MESSAGE: usize = 16 * 1024;
 
@@ -61,8 +69,9 @@ pub fn single_name(payload: &[u8]) -> Option<String> {
     (n.len() == 1).then(|| n.remove(0))
 }
 
-/// The characters of a character-list message of this roster: at least two names, with the
-/// owner number between every two neighbouring ones. `None` for any other message.
+/// The characters of a character-list message of this roster: at least two different names, at
+/// least [`MIN_RECORD`] bytes apart, with the owner number between every two neighbouring ones.
+/// `None` for any other message.
 pub fn roster_names(payload: &[u8], owner: u64) -> Option<Vec<String>> {
     if payload.len() > MAX_MESSAGE {
         return None;
@@ -71,10 +80,15 @@ pub fn roster_names(payload: &[u8], owner: u64) -> Option<Vec<String>> {
     if found.len() < 2 {
         return None;
     }
-    let between_each = found
-        .windows(2)
-        .all(|w| has_owner(&payload[w[0].0.end..w[1].0.start], owner));
-    between_each.then(|| found.into_iter().map(|(_, s)| s).collect())
+    let records = found.windows(2).all(|w| {
+        w[1].0.start - w[0].0.start >= MIN_RECORD
+            && has_owner(&payload[w[0].0.end..w[1].0.start], owner)
+    });
+    let distinct = found
+        .iter()
+        .enumerate()
+        .all(|(i, a)| found[..i].iter().all(|b| b.1 != a.1));
+    (records && distinct).then(|| found.into_iter().map(|(_, s)| s).collect())
 }
 
 /// Whether `payload` holds the owner number (u64 LE).
@@ -112,7 +126,7 @@ mod tests {
     #[test]
     fn roster_list_needs_the_owner_between_names() {
         let owner = 0x1122_3344_5566_7788u64;
-        let rec = |n: &str| [&name(n)[..], &[0; 5], &owner.to_le_bytes(), &[0; 3]].concat();
+        let rec = |n: &str| [&name(n)[..], &[0; 300], &owner.to_le_bytes(), &[0; 300]].concat();
         let list = [vec![4u8, 0], rec("Alpha"), rec("Bravo"), rec("Charlie")].concat();
         assert_eq!(
             roster_names(&list, owner),
@@ -123,6 +137,13 @@ mod tests {
         assert_eq!(roster_names(&settings, owner), None);
         // Another roster's list.
         assert_eq!(roster_names(&list, 7), None);
+        // Small records (Power Pass characters and the like): not the character list.
+        let small = |n: &str| [&name(n)[..], &[0; 50], &owner.to_le_bytes(), &[0; 50]].concat();
+        let pass = [vec![4u8, 0], small("Alpha"), small("Bravo")].concat();
+        assert_eq!(roster_names(&pass, owner), None);
+        // A name repeated: not the character list either.
+        let repeated = [vec![4u8, 0], rec("Alpha"), rec("Alpha"), rec("Bravo")].concat();
+        assert_eq!(roster_names(&repeated, owner), None);
     }
 
     #[test]
