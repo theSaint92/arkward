@@ -39,3 +39,30 @@ export function tidy(text: string): string {
     .replace(/(^|\s)'s\b/g, '$1…\'s')
     .trim();
 }
+
+/** Achievement points by grade (normal, uncommon, rare). Legacy achievements give none. */
+const POINTS = [20, 30, 50];
+export function points(grade: number | null | undefined, category: string | undefined): number {
+  return category === 'Legacy' || grade == null ? 0 : (POINTS[grade] ?? 0);
+}
+
+/** The game's achievement ranks: name, colour, and the points each takes (as seen in game). */
+export const RANKS = [
+  { name: 'Seeing is Believing', color: '#d9dbe0', size: 15000 },
+  { name: 'Master of Knowledge', color: '#8fd14f', size: 15000 },
+  { name: "Seeker's Path", color: '#3fa9f5', size: 10000 },
+  { name: 'All There Is', color: '#c45ae6', size: 10000 },
+  { name: 'All-Seeing Eye', color: '#f0962e', size: 10000 }
+];
+
+/** The rank being worked on (1-based) and the points into it; past the last rank it stays full. */
+export function rank(total: number): { rank: number; into: number; size: number; name: string; color: string } {
+  let left = total;
+  let r = 0;
+  for (const { size, name, color } of RANKS) {
+    r++;
+    if (left < size || r === RANKS.length) return { rank: r, into: Math.min(left, size), size, name, color };
+    left -= size;
+  }
+  throw new Error('no ranks');
+}

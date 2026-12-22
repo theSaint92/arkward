@@ -2,7 +2,7 @@
 //! player's own rosters (with deleting one, in Settings).
 
 use axum::extract::{Path, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
@@ -21,30 +21,57 @@ type CatalogRow = (
     Vec<String>,
     Option<i32>,
     Option<i16>,
+    Option<Value>,
+    Option<String>,
+    Option<String>,
 );
 
-/// `GET /api/catalog`: every achievement codex knows (removed ones left out). The same for
-/// everyone, so browsers cache it for an hour.
-pub async fn catalog(State(app): State<App>) -> ApiResult<Response> {
+/// `GET /api/catalog`: every achievement codex knows (removed ones left out); ones the game
+/// doesn't have carry `not_in_game`, ones nobody can earn right now `unobtainable`, each with
+/// the reason. The same for everyone; browsers keep it but ask each time whether it changed (ETag), so an import or
+/// a new server shows up on the next page load.
+pub async fn catalog(State(app): State<App>, headers: HeaderMap) -> ApiResult<Response> {
     let rows: Vec<CatalogRow> = sqlx::query_as(
-        "SELECT id, name, category, subcategory, icon, description, objectives, roster_xp, grade
-         FROM achievement WHERE removed_at IS NULL ORDER BY list_order",
+        "SELECT a.id, a.name, a.category, a.subcategory, a.icon, a.description, a.objectives,
+                a.roster_xp, a.grade, a.steps, n.kind, n.reason
+         FROM achievement a LEFT JOIN achievement_note n ON n.id = a.id
+         WHERE a.removed_at IS NULL ORDER BY a.list_order",
     )
     .fetch_all(&app.db)
     .await?;
     let list: Vec<Value> = rows
         .into_iter()
         .map(
-            |(id, name, category, sub, icon, desc, objectives, xp, grade)| {
+            |(id, name, category, sub, icon, desc, objectives, xp, grade, steps, kind, reason)| {
+                let note = |k: &str| reason.clone().filter(|_| kind.as_deref() == Some(k));
                 json!({ "id": id, "name": name, "category": category, "subcategory": sub,
                     "icon": icon, "description": desc, "objectives": objectives, "xp": xp,
-                    "grade": grade })
+                    "grade": grade, "steps": steps, "not_in_game": note("not_in_game"),
+                    "unobtainable": note("unobtainable") })
             },
         )
         .collect();
+    let body = serde_json::to_vec(&json!({ "achievements": list }))
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "catalog"))?;
+    let etag = format!("\"{}\"", crate::codex::fingerprint(&body));
+    let cache = [
+        (header::CACHE_CONTROL, "no-cache".to_string()),
+        (header::ETAG, etag.clone()),
+    ];
+    let unchanged = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .any(|t| t.trim().trim_start_matches("W/").replace("-gzip\"", "\"") == etag)
+        });
+    if unchanged {
+        return Ok((StatusCode::NOT_MODIFIED, cache).into_response());
+    }
     Ok((
-        [(header::CACHE_CONTROL, "public, max-age=3600")],
-        Json(json!({ "achievements": list })),
+        cache,
+        [(header::CONTENT_TYPE, "application/json".to_string())],
+        body,
     )
         .into_response())
 }

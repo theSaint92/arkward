@@ -16,6 +16,12 @@ export interface CatalogEntry {
   xp: number | null;
   /** 0 normal (grey), 1 uncommon (green), 2 rare (blue); null if codex doesn't say. */
   grade: number | null;
+  /** Each step's goals; null until codex's page has been read for them. */
+  steps: string[][] | null;
+  /** Codex lists it but the game doesn't (removed content, never released): why. */
+  not_in_game: string | null;
+  /** The game has it, but nobody can earn it right now (disabled content, …): why. */
+  unobtainable: string | null;
 }
 
 /** [achievement id, step, "YYYY-MM-DD HH:MM" in the game's clock] */

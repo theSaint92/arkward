@@ -177,7 +177,11 @@ pub fn parse_list_row(row: &[serde_json::Value]) -> Option<ListEntry> {
 pub struct Details {
     pub subcategory: Option<String>,
     pub description: Option<String>,
+    /// All goals, step after step.
     pub objectives: Vec<String>,
+    /// The goals of each step. Codex ends every step but the last with its reward line
+    /// ("(520 XP)"); a checklist within one step has none.
+    pub steps: Vec<Vec<String>>,
 }
 
 pub fn parse_details(page: &str) -> Option<Details> {
@@ -201,22 +205,38 @@ pub fn parse_details(page: &str) -> Option<Details> {
         .iter()
         .filter(|s| !clean_line(s).starts_with("Reward:"))
         .map(|s| {
-            let mut seen = BTreeSet::new();
             BR.split(s)
                 .map(clean_line)
-                .filter(|l| !l.is_empty() && seen.insert(l.clone()))
+                .filter(|l| !l.is_empty())
                 .collect::<Vec<_>>()
         });
     if let Some(desc) = texts.next() {
-        // Codex puts the first step's reward ("(520 XP)") in the description section too.
-        let desc: Vec<String> = desc.into_iter().filter(|l| !XP_LINE.is_match(l)).collect();
+        // Codex repeats the description once per step, and puts the first step's reward
+        // ("(520 XP)") there too.
+        let mut seen = BTreeSet::new();
+        let desc: Vec<String> = desc
+            .into_iter()
+            .filter(|l| !XP_LINE.is_match(l) && seen.insert(l.clone()))
+            .collect();
         if !desc.is_empty() {
             d.description = Some(desc.join(" "));
         }
     }
     if let Some(obj) = texts.next() {
-        // One line per step (or per counter); "(520 XP)" lines between them are step rewards.
-        d.objectives = obj.into_iter().filter(|l| !XP_LINE.is_match(l)).collect();
+        let mut step: Vec<String> = Vec::new();
+        for line in obj {
+            if XP_LINE.is_match(&line) {
+                if !step.is_empty() {
+                    d.steps.push(std::mem::take(&mut step));
+                }
+            } else if !step.contains(&line) {
+                step.push(line);
+            }
+        }
+        if !step.is_empty() {
+            d.steps.push(step);
+        }
+        d.objectives = d.steps.concat();
     }
     Some(d)
 }
@@ -282,7 +302,7 @@ fn read_seed(path: &Path) -> Result<HashMap<i32, String>, String> {
 }
 
 /// FNV-1a: a stable fingerprint (unlike std's hasher, the same across Rust versions).
-fn fingerprint(bytes: &[u8]) -> String {
+pub fn fingerprint(bytes: &[u8]) -> String {
     let h = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
         (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
     });
@@ -314,6 +334,18 @@ pub async fn run(
             }
         }
     };
+
+    // Only one import at a time: a long one (all detail pages) may outlast the hourly cron.
+    // The lock belongs to one connection and ends with it, so a crashed run can't leave it.
+    let mut lock = db.acquire().await.map_err(|e| e.to_string())?;
+    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(7461)")
+        .fetch_one(&mut *lock)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !locked {
+        log.line("Skipped: another import is still running.");
+        return Ok(());
+    }
 
     // 1. The change signal.
     let (home, list_text) = match tokio::try_join!(get(HOME_URL.into()), get(LIST_URL.into())) {
@@ -446,7 +478,8 @@ pub async fn run(
     );
     let stored: HashMap<i32, Stored> = sqlx::query_as::<_, StoredRow>(
         "SELECT id, description, objectives, name, category, icon,
-                (extract(epoch FROM now() - details_at) / 86400)::int
+                -- Rows read before steps were stored count as never read.
+                CASE WHEN steps IS NOT NULL THEN (extract(epoch FROM now() - details_at) / 86400)::int END
          FROM achievement",
     )
     .fetch_all(db)
@@ -546,8 +579,15 @@ pub async fn run(
             let obj_bad = d.objectives.iter().any(|o| objective_damaged(o));
             let old_obj_good =
                 !old.objectives.is_empty() && !old.objectives.iter().any(|o| objective_damaged(o));
-            if obj_bad && old_obj_good {
+            // Keep the old texts but the new step layout (old rows have none), when they fit it.
+            if obj_bad && old_obj_good && old.objectives.len() == d.objectives.len() {
                 kept.push(format!("[{}] {:?}: objectives", e.id, e.name));
+                let mut lines = old.objectives.iter().cloned();
+                for step in &mut d.steps {
+                    for line in step.iter_mut() {
+                        *line = lines.next().unwrap_or_default();
+                    }
+                }
                 d.objectives = old.objectives.clone();
             }
         }
@@ -594,9 +634,9 @@ pub async fn run(
         let d = details.get(&e.id);
         let (inserted,): (bool,) = sqlx::query_as(
             r#"INSERT INTO achievement (id, name, category, subcategory, icon, description, objectives,
-                   virtue, virtue_value, roster_xp, list_order, details_at, removed_at, updated_at, grade)
+                   virtue, virtue_value, roster_xp, list_order, details_at, removed_at, updated_at, grade, steps)
                VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, '{}'), $8, $9, $10, $11,
-                       CASE WHEN $12 THEN now() END, NULL, now(), $13)
+                       CASE WHEN $12 THEN now() END, NULL, now(), $13, $14)
                ON CONFLICT (id) DO UPDATE SET
                    name = CASE WHEN EXCLUDED.name = '' AND achievement.name !~ '^(name|desc|obj)_[0-9_]+$'
                                 THEN achievement.name ELSE EXCLUDED.name END,
@@ -607,6 +647,7 @@ pub async fn run(
                    subcategory = CASE WHEN $12 THEN EXCLUDED.subcategory ELSE achievement.subcategory END,
                    description = CASE WHEN $12 THEN EXCLUDED.description ELSE achievement.description END,
                    objectives = CASE WHEN $12 THEN EXCLUDED.objectives ELSE achievement.objectives END,
+                   steps = CASE WHEN $12 THEN EXCLUDED.steps ELSE achievement.steps END,
                    details_at = CASE WHEN $12 THEN now() ELSE achievement.details_at END,
                    updated_at = CASE WHEN (achievement.name, achievement.category, achievement.icon,
                                            achievement.description, achievement.objectives, achievement.removed_at)
@@ -629,6 +670,7 @@ pub async fn run(
         .bind(order as i32)
         .bind(d.is_some())
         .bind(e.grade)
+        .bind(d.map(|d| serde_json::json!(d.steps)))
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
@@ -772,7 +814,28 @@ Use the following Reaper skills<br>Use the following Reaper skills<br> (520 XP)
                     "Use Distortion 100 times".into(),
                     "Use Black Mist 100 times".into()
                 ],
+                steps: vec![vec![
+                    "Use Distortion 100 times".into(),
+                    "Use Black Mist 100 times".into()
+                ]],
             })
+        );
+        // Steps are separated by their reward line; the last one has none.
+        let steps = page.replace(
+            "Use Distortion 100 times<br>Use Black Mist",
+            "Register 10<br> (520 XP)<br>Register 100<br> (520 XP)<br>Register 1,000<br>Use Black Mist",
+        );
+        let d = parse_details(&steps).unwrap();
+        assert_eq!(
+            d.steps,
+            vec![
+                vec!["Register 10".to_string()],
+                vec!["Register 100".to_string()],
+                vec![
+                    "Register 1,000".to_string(),
+                    "Use Black Mist 100 times".to_string()
+                ]
+            ]
         );
     }
 
