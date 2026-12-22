@@ -42,6 +42,21 @@ export interface MyRoster {
   characters: string[];
   completed_steps: number;
   last_upload_at: string | null;
+  /** The main character: picked by the owner (`main_chosen`) or by uploads. */
+  main: string | null;
+  main_chosen: boolean;
+  /** Shown on the leaderboard. */
+  listed: boolean;
+}
+
+export interface LeaderRow {
+  id: number;
+  main: string | null;
+  characters: number;
+  points: number;
+  /** Fully completed achievements. */
+  complete: number;
+  updated_at: string | null;
 }
 
 export interface Device {
@@ -103,6 +118,11 @@ export const myRosters = () => call<{ rosters: MyRoster[] }>('GET', '/api/me/ros
 /** Takes a character off one of the player's rosters (uploads only ever add characters). */
 export const removeCharacter = (id: number, name: string) =>
   call<void>('POST', `/api/me/rosters/${id}/characters/remove`, { name });
+export const leaderboard = () => call<{ rosters: LeaderRow[]; achievements: number }>('GET', '/api/leaderboard');
+/** The owner's choices for a roster: its main character (null: picked by uploads again), and
+ *  whether it is on the leaderboard. Fields left out stay as they are. */
+export const rosterSettings = (id: number, s: { main?: string | null; listed?: boolean }) =>
+  call<void>('POST', `/api/me/rosters/${id}/settings`, s);
 export const deleteRoster = (id: number) => call<void>('POST', `/api/me/rosters/${id}/delete`, { confirm: id });
 export const devices = () => call<{ devices: Device[] }>('GET', '/api/devices').then((r) => r.devices);
 export const removeDevice = (id: number) => call<void>('DELETE', `/api/devices/${id}`);

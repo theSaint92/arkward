@@ -224,6 +224,12 @@ async fn e2e_upload_two_real_logins() {
     tx.rollback().await.unwrap();
     assert_eq!(stored.progress.get(&key), Some(&vec![big, u32::MAX]));
 
+    // The leaderboard lists it, by its main.
+    let (s, r) = get(&app, "/api/leaderboard").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(r["rosters"][0]["id"], 1);
+    assert_eq!(r["rosters"][0]["main"], "Tester");
+
     // The roster page opens by number and by any of its characters' names, in any case.
     let id: i64 = sqlx::query_scalar("SELECT id FROM roster")
         .fetch_one(&db)

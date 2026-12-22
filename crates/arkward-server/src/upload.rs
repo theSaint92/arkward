@@ -195,7 +195,8 @@ pub async fn upload(
         .collect();
     if let Some(first) = list.first() {
         sqlx::query(
-            "UPDATE roster SET main_character = $2, list_len = $3 WHERE id = $1 AND list_len <= $3",
+            "UPDATE roster SET main_character = $2, list_len = $3
+             WHERE id = $1 AND list_len <= $3 AND NOT main_locked",
         )
         .bind(roster.id)
         .bind(clean(first))

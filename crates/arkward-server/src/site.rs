@@ -1,5 +1,5 @@
 //! What the website reads: the achievement catalog, public roster pages, and the logged-in
-//! player's own rosters (with deleting one, in Settings).
+//! player's own rosters (picking a main, leaderboard listing, deleting one, in Settings).
 
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -78,7 +78,7 @@ pub async fn catalog(State(app): State<App>, headers: HeaderMap) -> ApiResult<Re
 
 const TIME: &str = r#"to_char(%s AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')"#;
 
-fn utc(col: &str) -> String {
+pub(crate) fn utc(col: &str) -> String {
     TIME.replace("%s", col)
 }
 
@@ -145,14 +145,27 @@ pub async fn roster(State(app): State<App>, Path(key): Path<String>) -> ApiResul
     })))
 }
 
+/// id, characters (main first), completed steps, last upload, main, main picked by the owner,
+/// on the leaderboard.
+type MyRoster = (
+    i64,
+    Vec<String>,
+    i64,
+    Option<String>,
+    Option<String>,
+    bool,
+    bool,
+);
+
 /// `GET /api/me/rosters`: the logged-in player's rosters.
 pub async fn my_rosters(State(app): State<App>, account: Account) -> ApiResult<Json<Value>> {
-    let rows: Vec<(i64, Vec<String>, i64, Option<String>)> = sqlx::query_as(&format!(
+    let rows: Vec<MyRoster> = sqlx::query_as(&format!(
         "SELECT r.id,
                 COALESCE((SELECT array_agg(x.name ORDER BY (x.name = r.main_character) IS TRUE DESC, x.name)
                           FROM (SELECT DISTINCT c.name FROM roster_character c WHERE c.roster_id = r.id) x), '{{}}'),
                 (SELECT count(*) FROM roster_step s WHERE s.roster_id = r.id),
-                (SELECT {} FROM upload u WHERE u.roster_id = r.id)
+                (SELECT {} FROM upload u WHERE u.roster_id = r.id),
+                r.main_character, r.main_locked, r.listed
          FROM roster r WHERE r.account_id = $1 ORDER BY r.id",
         utc("max(u.received_at)")
     ))
@@ -161,9 +174,13 @@ pub async fn my_rosters(State(app): State<App>, account: Account) -> ApiResult<J
     .await?;
     let list: Vec<Value> = rows
         .into_iter()
-        .map(|(id, characters, steps, last_upload)| {
-            json!({ "id": id, "characters": characters, "completed_steps": steps, "last_upload_at": last_upload })
-        })
+        .map(
+            |(id, characters, steps, last_upload, main, main_locked, listed)| {
+                json!({ "id": id, "characters": characters, "completed_steps": steps,
+                "last_upload_at": last_upload, "main": main, "main_chosen": main_locked,
+                "listed": listed })
+            },
+        )
         .collect();
     Ok(Json(json!({ "rosters": list })))
 }
@@ -197,12 +214,88 @@ pub async fn remove_character(
             "no such character on your rosters",
         ));
     }
-    sqlx::query("UPDATE roster SET main_character = NULL, list_len = 0 WHERE id = $1 AND main_character = $2")
-        .bind(id)
-        .bind(&body.name)
-        .execute(&app.db)
-        .await?;
+    sqlx::query(
+        "UPDATE roster SET main_character = NULL, list_len = 0, main_locked = false
+         WHERE id = $1 AND main_character = $2",
+    )
+    .bind(id)
+    .bind(&body.name)
+    .execute(&app.db)
+    .await?;
     tracing::info!(roster = id, "character removed by the owner on the website");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct RosterSettings {
+    /// The main character: one of the roster's, or `null` to let uploads pick it again (the
+    /// first of the longest character list). Absent: unchanged.
+    #[serde(default, deserialize_with = "some")]
+    main: Option<Option<String>>,
+    /// Shown on the leaderboard.
+    listed: Option<bool>,
+}
+
+/// Tells an absent field (`None`) from an explicit `null` (`Some(None)`).
+fn some<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
+}
+
+/// `POST /api/me/rosters/{id}/settings`: the owner picks the roster's main character (shown on
+/// the leaderboard and first on its page) and whether it is on the leaderboard.
+pub async fn roster_settings(
+    State(app): State<App>,
+    account: Account,
+    Path(id): Path<i64>,
+    Json(body): Json<RosterSettings>,
+) -> ApiResult<StatusCode> {
+    let mut tx = app.db.begin().await?;
+    let mine: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM roster WHERE id = $1 AND account_id = $2 FOR UPDATE")
+            .bind(id)
+            .bind(account.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if mine.is_none() {
+        return Err(ApiError(StatusCode::NOT_FOUND, "no such roster"));
+    }
+    match body.main {
+        Some(Some(name)) => {
+            let known: Option<String> = sqlx::query_scalar(
+                "SELECT name FROM roster_character WHERE roster_id = $1 AND name = $2 LIMIT 1",
+            )
+            .bind(id)
+            .bind(&name)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if known.is_none() {
+                return Err(ApiError(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "that character isn't on this roster",
+                ));
+            }
+            sqlx::query("UPDATE roster SET main_character = $2, main_locked = true WHERE id = $1")
+                .bind(id)
+                .bind(&name)
+                .execute(&mut *tx)
+                .await?;
+        }
+        Some(None) => {
+            sqlx::query("UPDATE roster SET main_locked = false, list_len = 0 WHERE id = $1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        None => {}
+    }
+    if let Some(listed) = body.listed {
+        sqlx::query("UPDATE roster SET listed = $2 WHERE id = $1")
+            .bind(id)
+            .bind(listed)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

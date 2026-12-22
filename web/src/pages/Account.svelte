@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { deleteRoster, devices, removeCharacter, logout, loginUrl, myRosters, removeDevice, rosterPath, type Device, type Me, type MyRoster } from '../lib/api';
+  import { deleteRoster, devices, removeCharacter, logout, loginUrl, myRosters, removeDevice, rosterPath, rosterSettings, type Device, type Me, type MyRoster } from '../lib/api';
   import { n, when } from '../lib/format';
   import { go } from '../lib/router.svelte';
 
@@ -53,6 +53,18 @@
     await load();
   }
 
+  /** The main shown on the leaderboard and first on the roster's page; "" = picked by uploads. */
+  async function pickMain(r: MyRoster, name: string) {
+    await rosterSettings(r.id, { main: name || null });
+    message = name ? `${name} is now the main of this roster.` : `The main of this roster is picked by uploads again.`;
+    await load();
+  }
+  async function setListed(r: MyRoster, listed: boolean) {
+    await rosterSettings(r.id, { listed });
+    message = listed ? `${label(r)} is on the leaderboard.` : `${label(r)} was taken off the leaderboard. Its page still opens by its link.`;
+    await load();
+  }
+
   async function signOut() {
     await logout();
     location.href = '/';
@@ -89,9 +101,24 @@
     {#if rosters && rosters.length === 0}<p class="muted">No rosters uploaded yet.</p>{/if}
     <ul class="rows">
       {#each rosters ?? [] as r (r.id)}
-        <li>
-          <span><a href={rosterPath(r)}><b>{label(r)}</b></a><small class="muted">{n(r.completed_steps)} completed steps · last upload {when(r.last_upload_at)}</small></span>
-          <a class="btn" href={rosterPath(r)}>Open</a>
+        <li class="stack">
+          <div class="row">
+            <span><a href={rosterPath(r)}><b>{label(r)}</b></a><small class="muted">{n(r.completed_steps)} completed steps · last upload {when(r.last_upload_at)}</small></span>
+            <a class="btn" href={rosterPath(r)}>Open</a>
+          </div>
+          <div class="row settings">
+            <label class="field">
+              <span class="small muted">Main character</span>
+              <select value={r.main_chosen ? (r.main ?? '') : ''} onchange={(e) => pickMain(r, e.currentTarget.value)}>
+                <option value="">Picked by uploads{r.main && !r.main_chosen ? ` (${r.main})` : ''}</option>
+                {#each [...r.characters].sort((a, b) => a.localeCompare(b)) as c (c)}<option value={c}>{c}</option>{/each}
+              </select>
+            </label>
+            <label class="check">
+              <input type="checkbox" checked={r.listed} onchange={(e) => setListed(r, e.currentTarget.checked)} />
+              <span>Show on the <a href="/leaderboard">leaderboard</a></span>
+            </label>
+          </div>
         </li>
       {/each}
     </ul>
@@ -153,6 +180,13 @@
   .rows li:first-child { border-top: 0; }
   .rows span { flex: 1; display: grid; }
   .rows li.stack { display: grid; gap: 8px; }
+  .settings { justify-content: flex-start; gap: 20px; }
+  .field { display: grid; gap: 4px; }
+  .field span { flex: none; }
+  select { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--edge); border-radius: 6px; padding: 8px 10px; min-height: 40px; min-width: 220px; }
+  .check { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+  .check input { width: 18px; height: 18px; accent-color: var(--gold); }
+  .check span { flex: none; display: inline; }
   .chips { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 6px; }
   .chips li { padding: 0; border: 0; }
   .chip { border: 1px solid var(--edge); background: var(--card); border-radius: 999px; padding: 3px 10px; font-size: 13px; color: var(--soft); min-height: 30px; }

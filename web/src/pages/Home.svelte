@@ -20,6 +20,7 @@
   </p>
   <div class="actions">
     <a class="btn gold" href={DOWNLOAD}>Download Arkward Companion</a>
+    <a class="btn" href="/leaderboard">See the leaderboard</a>
     {#if user === null}<a class="btn" href={loginUrl('/')}>Log in with Discord</a>{/if}
   </div>
 </section>

@@ -10,6 +10,7 @@
 //! (run hourly from cron; it needs only `DATABASE_URL` and `ARKWARD_DATA_DIR`).
 
 mod auth;
+mod board;
 mod codex;
 #[cfg(test)]
 mod e2e;
@@ -115,7 +116,9 @@ fn router(app: App) -> Router {
         .route("/api/devices/{id}", delete(pair::remove_device))
         .route("/api/catalog", get(site::catalog))
         .route("/api/rosters/{key}", get(site::roster))
+        .route("/api/leaderboard", get(board::leaderboard))
         .route("/api/me/rosters", get(site::my_rosters))
+        .route("/api/me/rosters/{id}/settings", post(site::roster_settings))
         .route("/api/me/rosters/{id}/delete", post(site::delete_roster))
         .route(
             "/api/me/rosters/{id}/characters/remove",
