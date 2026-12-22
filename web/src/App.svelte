@@ -22,7 +22,7 @@
 
 <header>
   <div class="wrap bar">
-    <a class="brand" href="/"><img src="/boat.svg" width="28" height="28" alt="" />Arkward</a>
+    <a class="brand" href="/"><img src="/logo.svg" width="25" height="32" alt="" />Arkward</a>
     <nav>
       {#if user}
         <a href="/account" class="who">

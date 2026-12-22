@@ -58,7 +58,7 @@ npm run tauri dev      # run with hot reload
 npm run tauri build    # target/release/arkward-companion.exe and the installer in target/release/bundle/nsis/
 ```
 
-The app starts in the tray (look for the boat icon). The icon is grey until Arkward is connected to
+The app starts in the tray (look for the Arkward logo: two gold blades with a gem). The icon is grey until Arkward is connected to
 LOA Logs and gold while it is; the tray menu and tooltip say the same. Click it to open the Arkward
 window. It stays open like a normal window: drag it by its header, use **–** to minimise it back
 to the tray, or **✕** to quit (also in the tray menu). If something doesn't work, the window's More

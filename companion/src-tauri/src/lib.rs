@@ -313,6 +313,32 @@ fn panel_action(app: AppHandle, action: &str) {
     }
 }
 
+/// Without Npcap nothing can be read, so when it turns out to be missing the app says so by itself
+/// (a notification, and the window with its Download button) instead of waiting to be opened from
+/// the tray. The capture thread keeps checking, so this fires once, and once more when Npcap
+/// shows up and capturing works. (Npcap installed wrongly, e.g. without loopback support, shows
+/// up as a capture failure, which the window explains.)
+fn npcap_prompt(app: &AppHandle, was_missing: bool, missing: bool, running: bool) {
+    if missing && !was_missing {
+        notify(
+            app,
+            "Arkward needs Npcap",
+            "Install Npcap, a free capture driver, to let Arkward read your achievements. \
+             Arkward starts by itself once it's installed.",
+        );
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let _ = open_panel(&handle, None);
+        });
+    } else if was_missing && running {
+        notify(
+            app,
+            "Npcap found",
+            "Arkward can read your achievements now. Log in to a character to sync them.",
+        );
+    }
+}
+
 /// Called by the updater once an update is downloaded and verified.
 pub(crate) fn update_ready(app: &AppHandle, version: &str) {
     app.state::<AppState>().status.lock().unwrap().update_ready = Some(version.to_string());
@@ -324,8 +350,9 @@ fn apply(app: &AppHandle, event: capture::Event) {
         cloud::login(app, snap);
     }
     let state = app.state::<AppState>();
-    let status = {
+    let (status, was_missing, running) = {
         let mut st = state.status.lock().unwrap();
+        let was_missing = matches!(st.capture, CaptureState::Missing);
         match &event {
             capture::Event::Diag(text) => {
                 log::line(text);
@@ -368,8 +395,15 @@ fn apply(app: &AppHandle, event: capture::Event) {
             }
         }
         st.relabel();
-        st.clone()
+        let running = matches!(st.capture, CaptureState::Running);
+        (st.clone(), was_missing, running)
     };
+    npcap_prompt(
+        app,
+        was_missing,
+        status.state == SyncState::NpcapMissing,
+        running,
+    );
 
     let _ = state.status_item.set_text(&status.label);
     if let Some(tray) = app.tray_by_id(TRAY) {
@@ -498,10 +532,11 @@ pub fn run() {
                 &[&status, &separator, &open, &autostart, &update, &quit],
             )?;
 
-            let icon = app.default_window_icon().ok_or("missing app icon")?;
-            let icon_connected =
-                Image::new_owned(icon.rgba().to_vec(), icon.width(), icon.height());
-            let icon_idle = idle_icon(icon);
+            // The tray gets the small icon drawn with a bolder outline: the app icon scaled down
+            // is too thin to read at tray size.
+            let icon = tauri::include_image!("icons/32x32.png");
+            let icon_idle = idle_icon(&icon);
+            let icon_connected = icon;
             TrayIconBuilder::with_id(TRAY)
                 .icon(icon_idle.clone())
                 .tooltip(format!("Arkward Companion: {}", initial.label))
