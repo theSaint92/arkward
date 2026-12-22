@@ -59,6 +59,91 @@ struct Roster {
     /// What the last upload changed, in words ("Registered as a new roster…"), when it did.
     #[serde(default)]
     note: Option<String>,
+    /// Every character seen on this roster (logging in, or on its character list). They tell the
+    /// rosters of one game account apart: the owner number is the same on every server.
+    #[serde(default)]
+    characters: Vec<String>,
+}
+
+impl Roster {
+    fn new() -> Self {
+        Roster {
+            choice: None,
+            completed_steps: 0,
+            character: None,
+            first_seen_ms: now_ms(),
+            last_upload_ms: None,
+            site_id: None,
+            main: None,
+            note: None,
+            characters: Vec::new(),
+        }
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.characters.iter().any(|c| c.eq_ignore_ascii_case(name))
+    }
+
+    fn learn(&mut self, name: &str) {
+        if !name.is_empty() && !self.has(name) {
+            self.characters.push(name.to_string());
+        }
+    }
+}
+
+/// The game account's owner number in a roster key: `<owner>` for its first roster,
+/// `<owner>-<n>` for others.
+fn owner_of(key: &str) -> &str {
+    key.split('-').next().unwrap_or(key)
+}
+
+/// Which of the saved rosters a login belongs to, if any: the one with its character, else the
+/// one sharing names with its character list. With no names to go by, the one with most
+/// completed steps that the login still has (steps never get uncompleted), and a roster from
+/// before rosters had characters is claimed by the first login that comes. The server checks the
+/// same way, by the achievements themselves.
+fn roster_key_for(
+    rosters: &BTreeMap<String, Roster>,
+    owner: &str,
+    snap: &LoginSnapshot,
+) -> Option<String> {
+    let mine: Vec<(&String, &Roster)> = rosters
+        .iter()
+        .filter(|(k, _)| owner_of(k) == owner)
+        .collect();
+    if let Some(c) = &snap.character {
+        if let Some((k, _)) = mine.iter().find(|(_, r)| r.has(c)) {
+            return Some((*k).clone());
+        }
+    }
+    if let Some((k, _)) = mine
+        .iter()
+        .find(|(_, r)| snap.roster_characters.iter().any(|n| r.has(n)))
+    {
+        return Some((*k).clone());
+    }
+    if let Some((k, _)) = mine.iter().find(|(_, r)| r.characters.is_empty()) {
+        return Some((*k).clone());
+    }
+    if snap.character.is_none() && snap.roster_characters.is_empty() {
+        return mine
+            .iter()
+            .filter(|(_, r)| r.completed_steps <= snap.completed.len())
+            .max_by_key(|(_, r)| r.completed_steps)
+            .map(|(k, _)| (*k).clone());
+    }
+    None
+}
+
+/// A key for a new roster of this owner.
+fn new_roster_key(rosters: &BTreeMap<String, Roster>, owner: &str) -> String {
+    if !rosters.contains_key(owner) {
+        return owner.to_string();
+    }
+    (2..)
+        .map(|n| format!("{owner}-{n}"))
+        .find(|k| !rosters.contains_key(k))
+        .expect("a free key")
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -172,6 +257,9 @@ struct Held {
     #[serde(default)]
     characters: Vec<String>,
     payloads: Vec<String>,
+    /// The messages the names came from, sent along for working out roster identity.
+    #[serde(default)]
+    context: Vec<String>,
 }
 
 /// What the window shows. Owner numbers are only used as keys between window and app.
@@ -332,36 +420,39 @@ pub fn login(app: &AppHandle, snap: &LoginSnapshot) {
         log::line("login without a progress message: roster unknown, not kept");
         return;
     };
-    let key = owner.to_string();
+    let owner = owner.to_string();
     let c = cloud(app);
-    {
+    let key = {
         let mut saved = c.saved.lock().unwrap();
-        let r = saved.rosters.entry(key.clone()).or_insert(Roster {
-            choice: None,
-            completed_steps: 0,
-            character: None,
-            first_seen_ms: now_ms(),
-            last_upload_ms: None,
-            site_id: None,
-            main: None,
-            note: None,
-        });
+        let key = roster_key_for(&saved.rosters, &owner, snap)
+            .unwrap_or_else(|| new_roster_key(&saved.rosters, &owner));
+        let r = saved.rosters.entry(key.clone()).or_insert_with(Roster::new);
         r.completed_steps = snap.completed.len();
-        if snap.character.is_some() {
-            r.character = snap.character.clone();
+        if let Some(name) = &snap.character {
+            r.character = Some(name.clone());
+            r.learn(name);
+        }
+        for name in &snap.roster_characters {
+            r.learn(name);
         }
         let choice = r.choice;
         c.save(&saved);
         if choice == Some(Choice::Declined) {
             return;
         }
-    }
+        key
+    };
     let held = Held {
         login_at_ms: now_ms(),
         character: snap.character.clone(),
         characters: snap.roster_characters.clone(),
         payloads: snap
             .raw_payloads
+            .iter()
+            .map(|p| STANDARD.encode(p))
+            .collect(),
+        context: snap
+            .context_payloads
             .iter()
             .map(|p| STANDARD.encode(p))
             .collect(),
@@ -420,10 +511,11 @@ async fn flush_now(app: &AppHandle) -> Result<(), String> {
                 "app_version": env!("CARGO_PKG_VERSION"),
                 "build": null,
                 "login_at_ms": held.login_at_ms,
-                "owner_key": key,
+                "owner_key": owner_of(&key),
                 "character": held.character.as_ref().map(|n| json!({ "name": n })),
                 "characters": held.characters,
                 "payloads": held.payloads,
+                "context": held.context,
             }))
             .send()
             .await
@@ -467,8 +559,10 @@ async fn flush_now(app: &AppHandle) -> Result<(), String> {
                 // The server refuses this login as it is; sending it again won't help.
                 c.drop_held(&key);
                 log::line(&format!("upload refused: {body}"));
+                crate::updater::check_after_error(app);
             }
             _ => {
+                crate::updater::check_after_error(app);
                 return Err(format!("arkward.lol answered {status}; trying again later"));
             }
         }
@@ -641,13 +735,71 @@ pub fn decide(app: &AppHandle, key: &str, action: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::Told;
+    use super::*;
     use serde_json::json;
 
     fn msg(v: serde_json::Value) -> Option<String> {
         Told::read(&v)
             .and_then(|t| t.message())
             .map(|(_, text)| text)
+    }
+
+    fn snap(character: Option<&str>, list: &[&str], steps: usize) -> LoginSnapshot {
+        let step = arkward_core::achievements::CompletedStep {
+            achievement_id: 1_010_000,
+            step: 1,
+            completed_at: arkward_core::datetime::GameDateTime {
+                year: 2026,
+                month: 1,
+                day: 1,
+                hour: 0,
+                minute: 0,
+                second: 0,
+                millisecond: 0,
+            },
+        };
+        LoginSnapshot {
+            owner: Some(7),
+            completed: vec![step; steps],
+            progress: None,
+            character: character.map(String::from),
+            roster_characters: list.iter().map(|n| n.to_string()).collect(),
+            raw_payloads: Vec::new(),
+            context_payloads: Vec::new(),
+            first_ms: 0,
+            last_ms: 0,
+        }
+    }
+
+    fn roster(names: &[&str], steps: usize) -> Roster {
+        let mut r = Roster::new();
+        r.completed_steps = steps;
+        for n in names {
+            r.learn(n);
+        }
+        r
+    }
+
+    #[test]
+    fn rosters_of_one_game_account_stay_apart() {
+        let mut rosters = BTreeMap::new();
+        rosters.insert("7".to_string(), roster(&["Main", "Second"], 3000));
+        rosters.insert("7-2".to_string(), roster(&["Alt"], 300));
+        rosters.insert("8".to_string(), roster(&["Other"], 10));
+        let key = |s: &LoginSnapshot| roster_key_for(&rosters, "7", s);
+        assert_eq!(key(&snap(Some("alt"), &[], 300)).as_deref(), Some("7-2"));
+        assert_eq!(
+            key(&snap(Some("New"), &["Second"], 3000)).as_deref(),
+            Some("7")
+        );
+        // A character no roster has: a new roster, with its own consent.
+        assert_eq!(key(&snap(Some("Fresh"), &[], 1)), None);
+        assert_eq!(new_roster_key(&rosters, "7"), "7-3");
+        assert_eq!(new_roster_key(&rosters, "9"), "9");
+        // No names: the biggest roster whose steps the login still has.
+        assert_eq!(key(&snap(None, &[], 3005)).as_deref(), Some("7"));
+        assert_eq!(key(&snap(None, &[], 305)).as_deref(), Some("7-2"));
+        assert_eq!(owner_of("7-2"), "7");
     }
 
     #[test]

@@ -130,7 +130,7 @@ pub async fn roster(State(app): State<App>, Path(key): Path<String>) -> ApiResul
     .bind(id)
     .fetch_all(&app.db)
     .await?;
-    let progress: Vec<(i32, i16, Vec<i32>)> = sqlx::query_as(
+    let progress: Vec<(i32, i16, Vec<i64>)> = sqlx::query_as(
         r#"SELECT achievement_id, step, "values" FROM roster_progress WHERE roster_id = $1 ORDER BY achievement_id, step"#,
     )
     .bind(id)

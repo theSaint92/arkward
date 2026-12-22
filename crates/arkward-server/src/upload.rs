@@ -35,6 +35,15 @@ const RAW_DAYS: i32 = 14;
 const MAX_CHARACTERS: usize = 40;
 /// Most messages one upload may carry (a login sends about 5).
 const MAX_PAYLOADS: usize = 64;
+/// Context messages kept per upload, and the largest one accepted.
+const MAX_CONTEXT: usize = 8;
+const MAX_CONTEXT_BYTES: usize = 64 * 1024;
+/// Share of a roster's completed steps a login of that roster must still show. Steps never get
+/// uncompleted, so a login missing more belongs to another roster of the same game account.
+const KEEP_SHARE: f64 = 0.9;
+/// A roster with fewer completed steps than this is only recognised by its characters' names:
+/// a fresh roster's few steps would fit almost any login.
+const SMALL_ROSTER: i64 = 20;
 /// Version of the decoder that produced a diff, stored with it.
 const DECODER_VERSION: &str = concat!("arkward-server ", env!("CARGO_PKG_VERSION"));
 
@@ -82,6 +91,10 @@ pub struct UploadBody {
     characters: Vec<String>,
     /// The raw nineveh messages of the login, base64.
     payloads: Vec<String>,
+    /// The messages the character and roster names came from (world entry, character list),
+    /// base64. Only stored, to work out how the game identifies a roster's server.
+    #[serde(default)]
+    context: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -119,9 +132,33 @@ pub async fn upload(
         }
     }
 
-    let mut tx = app.db.begin().await?;
-    let roster = roster_for(&mut tx, owner, device.account_id, snapshot.as_ref()).await?;
+    let context: Vec<Vec<u8>> = body
+        .context
+        .iter()
+        .take(MAX_CONTEXT)
+        .filter_map(|p| STANDARD.decode(p).ok())
+        .filter(|p| p.len() <= MAX_CONTEXT_BYTES)
+        .collect();
+
     let clean = |n: &str| -> String { n.trim().chars().take(32).collect() };
+    let character = body.character.as_ref().map(|c| clean(&c.name));
+    let listed: Vec<String> = body
+        .characters
+        .iter()
+        .take(MAX_CHARACTERS)
+        .map(|n| clean(n))
+        .filter(|n| !n.is_empty())
+        .collect();
+    let mut tx = app.db.begin().await?;
+    let roster = roster_for(
+        &mut tx,
+        owner,
+        device.account_id,
+        snapshot.as_ref(),
+        character.as_deref().filter(|c| !c.is_empty()),
+        &listed,
+    )
+    .await?;
     let mut names: Vec<(String, String)> = body
         .characters
         .iter()
@@ -197,6 +234,8 @@ pub async fn upload(
     let login_at = body.login_at_ms as f64 / 1000.0;
     let content_hash = content_hash(&payloads);
     let meta = Meta {
+        data_dir: &app.cfg.data_dir,
+        context: &context,
         device_id: device.id,
         login_at,
         build: body.build.as_deref(),
@@ -305,9 +344,6 @@ fn content_hash(payloads: &[Vec<u8>]) -> Vec<u8> {
     h.finalize().to_vec()
 }
 
-/// id, account, head seq, head hash.
-type RosterRow = (i64, i64, Option<i32>, Option<Vec<u8>>);
-
 struct Roster {
     id: i64,
     head_seq: Option<i32>,
@@ -317,6 +353,8 @@ struct Roster {
 }
 
 struct Meta<'a> {
+    data_dir: &'a std::path::Path,
+    context: &'a [Vec<u8>],
     device_id: i64,
     login_at: f64,
     build: Option<&'a str>,
@@ -324,67 +362,179 @@ struct Meta<'a> {
     content_hash: &'a [u8],
 }
 
-/// The account's roster with this owner number, created on its first upload. Locked for the rest
-/// of the transaction, so two uploads of one roster never diff against the same head.
+/// The roster this login belongs to, created on its first upload; locked for the rest of the
+/// transaction, so two uploads of one roster never diff against the same head.
+///
+/// The owner number in the game's messages belongs to the game account, and an account has a
+/// roster on every server it plays: one owner can have several rosters. Among them, a login goes
+/// to the roster that has its character, else the one sharing names with its character list,
+/// else the one whose completed steps it still shows (the biggest, if several do). A login that
+/// fits none starts a new roster. A login whose character is on a roster but whose achievements
+/// don't fit it is refused: storing it would wipe that roster.
 async fn roster_for(
     tx: &mut Transaction<'_, Postgres>,
     owner: u64,
     account_id: i64,
     snapshot: Option<&LoginSnapshot>,
+    character: Option<&str>,
+    listed: &[String],
 ) -> ApiResult<Roster> {
     let owner_key = owner as i64;
-    let row: Option<RosterRow> = sqlx::query_as(
-        "SELECT id, account_id, head_seq, head_hash FROM roster WHERE owner_key = $1 FOR UPDATE",
+    // One owner at a time, so two first uploads can't both create a roster.
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(owner_key)
+        .execute(&mut **tx)
+        .await?;
+    let (ids, steps): (Vec<i32>, Vec<i16>) = snapshot
+        .map(|s| {
+            s.completed
+                .iter()
+                .map(|c| (c.achievement_id as i32, i16::from(c.step)))
+                .unzip()
+        })
+        .unwrap_or_default();
+    let listed: Vec<String> = listed.iter().map(|n| n.to_lowercase()).collect();
+    let rows: Vec<Candidate> = sqlx::query_as(
+        "SELECT r.id, r.account_id, r.head_seq, r.head_hash,
+           EXISTS (SELECT 1 FROM roster_character c WHERE c.roster_id = r.id AND lower(c.name) = lower($2)),
+           (SELECT count(DISTINCT lower(c.name)) FROM roster_character c
+             WHERE c.roster_id = r.id AND lower(c.name) = ANY($3)),
+           (SELECT count(*) FROM roster_step s WHERE s.roster_id = r.id),
+           (SELECT count(*) FROM roster_step s
+             JOIN unnest($4::integer[], $5::smallint[]) AS n(a, st) ON s.achievement_id = n.a AND s.step = n.st
+             WHERE s.roster_id = r.id)
+         FROM roster r WHERE r.owner_key = $1 ORDER BY r.id FOR UPDATE OF r",
     )
     .bind(owner_key)
-    .fetch_optional(&mut **tx)
+    .bind(character)
+    .bind(&listed)
+    .bind(&ids)
+    .bind(&steps)
+    .fetch_all(&mut **tx)
     .await?;
-    match row {
-        Some((id, owner_account, head_seq, head_hash)) => {
-            if owner_account != account_id {
-                tracing::warn!(
-                    roster = id,
-                    account_id,
-                    "upload for a roster linked to another account"
-                );
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "this roster is linked to another account",
-                ));
-            }
-            Ok(Roster {
-                id,
-                head_seq,
-                head_hash,
-                created: false,
-            })
+    let decoded = snapshot.is_some();
+    let picked = match pick(&rows, decoded) {
+        Pick::Roster(i) => Some(&rows[i]),
+        Pick::New => None,
+        Pick::Mismatch(i) => {
+            tracing::warn!(
+                roster = rows[i].0,
+                kept = rows[i].7,
+                total = rows[i].6,
+                "login's character is on this roster but its achievements aren't"
+            );
+            return Err(ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "this login's achievements don't match the roster its character is on",
+            ));
         }
-        None => {
-            // A new roster needs the owner number confirmed by the data itself.
-            if snapshot.and_then(|s| s.owner) != Some(owner) {
-                return Err(ApiError(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "a new roster's first upload must contain its progress message",
-                ));
-            }
-            let id: i64 = sqlx::query_scalar(
-                "INSERT INTO roster (owner_key, account_id) VALUES ($1, $2) RETURNING id",
-            )
-            .bind(owner_key)
-            .bind(account_id)
-            .fetch_one(&mut **tx)
-            .await?;
-            Ok(Roster {
-                id,
-                head_seq: None,
-                head_hash: None,
-                created: true,
-            })
+    };
+    if let Some(r) = picked.or(rows.first()) {
+        if r.1 != account_id {
+            tracing::warn!(
+                roster = r.0,
+                account_id,
+                "upload for a game account linked to another account"
+            );
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "this roster is linked to another account",
+            ));
         }
     }
+    if let Some(r) = picked {
+        return Ok(Roster {
+            id: r.0,
+            head_seq: r.2,
+            head_hash: r.3.clone(),
+            created: false,
+        });
+    }
+    // A new roster needs the owner number confirmed by the data itself.
+    if snapshot.and_then(|s| s.owner) != Some(owner) {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "a new roster's first upload must contain its progress message",
+        ));
+    }
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO roster (owner_key, account_id) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(owner_key)
+    .bind(account_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(Roster {
+        id,
+        head_seq: None,
+        head_hash: None,
+        created: true,
+    })
+}
+
+/// id, account, head seq, head hash, has the character, names shared with the list, completed
+/// steps, of them still in this login.
+type Candidate = (i64, i64, Option<i32>, Option<Vec<u8>>, bool, i64, i64, i64);
+
+#[derive(Debug, PartialEq)]
+enum Pick {
+    Roster(usize),
+    New,
+    Mismatch(usize),
+}
+
+/// Which of an owner's rosters a login belongs to (see [`roster_for`]). `decoded`: whether the
+/// login's achievements are known; if not, they can't rule a roster out.
+fn pick(rows: &[Candidate], decoded: bool) -> Pick {
+    let fits = |r: &Candidate| {
+        let (total, kept) = (r.6, r.7);
+        !decoded || total < SMALL_ROSTER || kept as f64 >= KEEP_SHARE * total as f64
+    };
+    if let Some(i) = rows.iter().position(|r| r.4) {
+        return if fits(&rows[i]) {
+            Pick::Roster(i)
+        } else {
+            Pick::Mismatch(i)
+        };
+    }
+    if let Some((i, _)) = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.5 > 0 && fits(r))
+        .max_by_key(|(_, r)| r.5)
+    {
+        return Pick::Roster(i);
+    }
+    if !decoded {
+        // Nothing to compare: only a single roster is a safe guess.
+        return if rows.len() == 1 {
+            Pick::Roster(0)
+        } else {
+            Pick::New
+        };
+    }
+    rows.iter()
+        .enumerate()
+        .filter(|(_, r)| r.6 >= SMALL_ROSTER && fits(r))
+        .max_by_key(|(_, r)| r.6)
+        .map_or(Pick::New, |(i, _)| Pick::Roster(i))
 }
 
 async fn insert_upload(
+    tx: &mut Transaction<'_, Postgres>,
+    roster_id: i64,
+    m: &Meta<'_>,
+    outcome: &str,
+    seq: Option<i32>,
+) -> ApiResult<i64> {
+    let id = insert_upload_row(tx, roster_id, m, outcome, seq).await?;
+    if !m.context.is_empty() {
+        store_context(m.data_dir, tx, roster_id, id, m.context).await?;
+    }
+    Ok(id)
+}
+
+async fn insert_upload_row(
     tx: &mut Transaction<'_, Postgres>,
     roster_id: i64,
     m: &Meta<'_>,
@@ -478,7 +628,7 @@ pub(crate) async fn load_state(
     .bind(roster_id)
     .fetch_all(&mut **tx)
     .await?;
-    let progress: Vec<(i32, i16, Vec<i32>)> = sqlx::query_as(
+    let progress: Vec<(i32, i16, Vec<i64>)> = sqlx::query_as(
         r#"SELECT achievement_id, step, "values" FROM roster_progress WHERE roster_id = $1"#,
     )
     .bind(roster_id)
@@ -594,14 +744,15 @@ impl OpColumns {
     }
 }
 
-/// Turns a JSON array text column into an `integer[]` (NULL stays NULL).
-const INTS: &str = "CASE WHEN {} IS NULL THEN NULL ELSE ARRAY(SELECT jsonb_array_elements_text({}::jsonb)::integer) END";
+/// Turns a JSON array text column into a `bigint[]` (NULL stays NULL). Values are u32, so they
+/// need more than a signed `integer`.
+const INTS: &str = "CASE WHEN {} IS NULL THEN NULL ELSE ARRAY(SELECT jsonb_array_elements_text({}::jsonb)::bigint) END";
 
 fn ints(col: &str) -> String {
     INTS.replace("{}", col)
 }
 
-async fn write_diff(
+pub(crate) async fn write_diff(
     tx: &mut Transaction<'_, Postgres>,
     roster_id: i64,
     seq: i32,
@@ -659,7 +810,7 @@ async fn write_diff(
 
 /// Brings `roster_step` / `roster_progress` to the new head. Gone rows are deleted first, so a
 /// re-dated step (gone, then completed) ends with its new date.
-async fn write_current_state(
+pub(crate) async fn write_current_state(
     tx: &mut Transaction<'_, Postgres>,
     roster_id: i64,
     seq: i32,
@@ -771,6 +922,41 @@ async fn write_current_state(
 
 /// Writes the raw payloads (length-prefixed, gzip) and records them. `keep_days: None` = keep
 /// until decoded. Afterwards removes this roster's expired raw files, except its newest.
+/// Keeps a login's context messages (see [`UploadBody::context`]) as
+/// `raw/<roster>/<upload>.ctx.bin.gz`, in the same length-prefixed format as the raw upload.
+async fn store_context(
+    data_dir: &std::path::Path,
+    tx: &mut Transaction<'_, Postgres>,
+    roster_id: i64,
+    upload_id: i64,
+    payloads: &[Vec<u8>],
+) -> ApiResult<()> {
+    let rel = format!("raw/{roster_id}/{upload_id}.ctx.bin.gz");
+    write_payloads(&data_dir.join(&rel), payloads)?;
+    sqlx::query("INSERT INTO upload_context (upload_id, path) VALUES ($1, $2)")
+        .bind(upload_id)
+        .bind(&rel)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Writes payloads gzipped, each prefixed with its `u32` length.
+fn write_payloads(path: &std::path::Path, payloads: &[Vec<u8>]) -> ApiResult<()> {
+    let io_err = |e: std::io::Error| {
+        tracing::error!("raw file: {e}");
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+    };
+    std::fs::create_dir_all(path.parent().expect("has a parent")).map_err(io_err)?;
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    for p in payloads {
+        gz.write_all(&(p.len() as u32).to_le_bytes())
+            .map_err(io_err)?;
+        gz.write_all(p).map_err(io_err)?;
+    }
+    std::fs::write(path, gz.finish().map_err(io_err)?).map_err(io_err)
+}
+
 async fn store_raw(
     app: &App,
     tx: &mut Transaction<'_, Postgres>,
@@ -779,20 +965,8 @@ async fn store_raw(
     payloads: &[Vec<u8>],
     keep_days: Option<i32>,
 ) -> ApiResult<()> {
-    let io_err = |e: std::io::Error| {
-        tracing::error!("raw file: {e}");
-        ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
-    };
     let rel = format!("raw/{roster_id}/{upload_id}.bin.gz");
-    let path = app.cfg.data_dir.join(&rel);
-    std::fs::create_dir_all(path.parent().expect("has a parent")).map_err(io_err)?;
-    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    for p in payloads {
-        gz.write_all(&(p.len() as u32).to_le_bytes())
-            .map_err(io_err)?;
-        gz.write_all(p).map_err(io_err)?;
-    }
-    std::fs::write(&path, gz.finish().map_err(io_err)?).map_err(io_err)?;
+    write_payloads(&app.cfg.data_dir.join(&rel), payloads)?;
     sqlx::query(
         "INSERT INTO raw_file (upload_id, path, keep_until)
          VALUES ($1, $2, CASE WHEN $3::integer IS NULL THEN NULL ELSE now() + make_interval(days => $3) END)",
@@ -830,6 +1004,48 @@ pub async fn unpair(State(app): State<App>, device: Device) -> ApiResult<StatusC
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A candidate roster: has the character, names shared with the list, steps, steps kept.
+    fn r(name: bool, listed: i64, total: i64, kept: i64) -> Candidate {
+        (1, 1, None, None, name, listed, total, kept)
+    }
+
+    #[test]
+    fn a_login_goes_to_the_roster_of_its_character() {
+        let main = r(false, 0, 3093, 300);
+        let alt = r(true, 0, 316, 316);
+        assert_eq!(pick(&[main.clone(), alt.clone()], true), Pick::Roster(1));
+        // Its character is known there, but the login would wipe that roster: refused.
+        assert_eq!(pick(&[r(true, 0, 3093, 316)], true), Pick::Mismatch(0));
+        // A fresh roster's few steps never rule it out.
+        assert_eq!(pick(&[r(true, 0, 5, 0)], true), Pick::Roster(0));
+    }
+
+    #[test]
+    fn then_by_character_list_then_by_achievements() {
+        assert_eq!(
+            pick(&[r(false, 0, 3093, 3093), r(false, 3, 316, 316)], true),
+            Pick::Roster(1)
+        );
+        // No names: the roster whose steps the login still shows, the biggest if several.
+        let main = r(false, 0, 3093, 3090);
+        let alt = r(false, 0, 316, 300);
+        assert_eq!(pick(&[alt.clone(), main.clone()], true), Pick::Roster(1));
+        // A new roster on another server of the same game account: no roster fits.
+        assert_eq!(pick(&[r(false, 0, 3093, 250)], true), Pick::New);
+        // A small roster is only matched by name.
+        assert_eq!(pick(&[r(false, 0, 1, 1)], true), Pick::New);
+        assert_eq!(pick(&[], true), Pick::New);
+    }
+
+    #[test]
+    fn undecodable_logins_only_guess_a_single_roster() {
+        assert_eq!(pick(&[r(false, 0, 3093, 0)], false), Pick::Roster(0));
+        assert_eq!(
+            pick(&[r(false, 0, 3093, 0), r(false, 0, 316, 0)], false),
+            Pick::New
+        );
+    }
 
     #[test]
     fn dates_round_trip_through_text() {

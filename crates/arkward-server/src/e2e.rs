@@ -195,6 +195,35 @@ async fn e2e_upload_two_real_logins() {
     assert_eq!(r["outcome"], "late");
     assert_eq!(count(&db, "SELECT count(*) FROM diff").await, 2);
 
+    // Progress counters are u32 and some use the top bit: they must store and read back intact.
+    let big = 0xA100_0201_u32;
+    let mut observed = Observed::from_snapshot(&newer);
+    let key = *observed.progress.as_ref().unwrap().keys().next().unwrap();
+    observed
+        .progress
+        .as_mut()
+        .unwrap()
+        .insert(key, vec![big, u32::MAX]);
+    let ops = diff(&expected, &observed);
+    let mut next = expected.clone();
+    apply(&mut next, &ops).unwrap();
+    let upload_id: i64 = sqlx::query_scalar("SELECT max(id) FROM upload")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let mut tx = db.begin().await.unwrap();
+    crate::upload::write_diff(&mut tx, 1, 2, upload_id, &expected, &next, &ops)
+        .await
+        .ok()
+        .unwrap();
+    crate::upload::write_current_state(&mut tx, 1, 2, &ops)
+        .await
+        .ok()
+        .unwrap();
+    let stored = crate::upload::load_state(&mut tx, 1).await.ok().unwrap();
+    tx.rollback().await.unwrap();
+    assert_eq!(stored.progress.get(&key), Some(&vec![big, u32::MAX]));
+
     // The roster page opens by number and by any of its characters' names, in any case.
     let id: i64 = sqlx::query_scalar("SELECT id FROM roster")
         .fetch_one(&db)
@@ -238,6 +267,67 @@ async fn e2e_upload_two_real_logins() {
     );
     assert_eq!(count(&db, "SELECT count(*) FROM raw_file").await, 4);
 
+    // Another roster of the same game account (another server): same owner number, its own
+    // characters and achievements. Optional: a capture with such a login.
+    if let Ok(path) = std::env::var("ARKWARD_TEST_OTHER_ROSTER") {
+        let bytes = std::fs::read(path).expect("read capture");
+        let alt = replay_capture(&bytes, None)
+            .expect("parse capture")
+            .snapshots
+            .into_iter()
+            .min_by_key(|s| s.completed.len())
+            .expect("no login in capture");
+        assert_eq!(
+            alt.owner, older.owner,
+            "the capture must be of the same game account"
+        );
+        let alt_body = |character: Option<&str>, ms: i64| {
+            let mut b = body(&alt, ms);
+            b["character"] =
+                character.map_or(Value::Null, |c| json!({ "region": "EUC", "name": c }));
+            b["characters"] = json!([]);
+            b["context"] = json!(alt
+                .context_payloads
+                .iter()
+                .map(|p| STANDARD.encode(p))
+                .collect::<Vec<_>>());
+            b
+        };
+        let main_steps = count(&db, "SELECT count(*) FROM roster_step WHERE roster_id = 1").await;
+        let (s, r) = post(&app, token, alt_body(Some("Alt"), 1_767_000_000_000)).await;
+        eprintln!("other roster: {s} {r}");
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(r["roster"]["created"], true, "a new roster, not a merge");
+        let alt_id = r["roster"]["id"].as_i64().unwrap();
+        assert_ne!(alt_id, 1);
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM roster_step WHERE roster_id = 1").await,
+            main_steps,
+            "the first roster is untouched"
+        );
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM upload_context").await,
+            1,
+            "the login's context messages are kept"
+        );
+        // Without any names, each login still finds its roster by its achievements.
+        let (_, r) = post(&app, token, alt_body(None, 1_767_000_100_000)).await;
+        assert_eq!(r["roster"]["id"], alt_id);
+        let mut b = body(&newer, 1_767_000_200_000);
+        b["character"] = Value::Null;
+        b["characters"] = json!([]);
+        let (_, r) = post(&app, token, b).await;
+        assert_eq!(r["roster"]["id"], 1);
+        // A login claiming the first roster's character but showing the other's achievements
+        // would wipe that roster: refused.
+        let (s, _) = post(&app, token, alt_body(Some("Tester"), 1_767_000_300_000)).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM roster_step WHERE roster_id = 1").await,
+            main_steps
+        );
+    }
+
     // Deleting the account removes everything of it.
     sqlx::query("DELETE FROM account WHERE id = $1")
         .bind(account)
@@ -252,6 +342,7 @@ async fn e2e_upload_two_real_logins() {
         "roster_step",
         "roster_progress",
         "raw_file",
+        "upload_context",
     ] {
         assert_eq!(
             count(&db, &format!("SELECT count(*) FROM {t}")).await,

@@ -45,6 +45,11 @@ pub struct LoginSnapshot {
     /// gets uploaded: the server decodes them itself.
     #[serde(skip)]
     pub raw_payloads: Vec<Vec<u8>>,
+    /// The messages the character and its roster's names came from (world entry, character
+    /// list), as delivered. Not needed to read the login; uploaded so the roster's identity in
+    /// them (where the game server is, for one) can be worked out from real logins.
+    #[serde(skip)]
+    pub context_payloads: Vec<Vec<u8>>,
     pub first_ms: u64,
     pub last_ms: u64,
 }
@@ -101,6 +106,7 @@ impl LoginCollector {
                         character: None,
                         roster_characters: Vec::new(),
                         raw_payloads: Vec::new(),
+                        context_payloads: Vec::new(),
                         first_ms: now_ms,
                         last_ms: now_ms,
                     };
@@ -111,14 +117,12 @@ impl LoginCollector {
                         s.first_ms = at;
                     }
                     if let Some(owner) = s.owner {
-                        s.character = self
-                            .names
-                            .iter()
-                            .rev()
-                            .find(|(t, _, p)| {
-                                now_ms.saturating_sub(*t) <= NAME_MAX_AGE_MS && has_owner(p, owner)
-                            })
-                            .map(|(_, n, _)| n.clone());
+                        if let Some((_, n, p)) = self.names.iter().rev().find(|(t, _, p)| {
+                            now_ms.saturating_sub(*t) <= NAME_MAX_AGE_MS && has_owner(p, owner)
+                        }) {
+                            s.character = Some(n.clone());
+                            s.context_payloads.push(p.clone());
+                        }
                     }
                     if let Some(owner) = s.owner {
                         let mut all: Vec<String> = Vec::new();
@@ -126,7 +130,13 @@ impl LoginCollector {
                             if now_ms.saturating_sub(*t) > LIST_MAX_AGE_MS {
                                 continue;
                             }
-                            for n in roster_names(p, owner).into_iter().flatten() {
+                            let Some(found) = roster_names(p, owner) else {
+                                continue;
+                            };
+                            if !found.is_empty() && !s.context_payloads.contains(p) {
+                                s.context_payloads.push(p.clone());
+                            }
+                            for n in found {
                                 if !all.contains(&n) {
                                     all.push(n);
                                 }
@@ -198,7 +208,7 @@ mod tests {
         let list = ProgressList {
             owner: 7,
             entries: vec![ProgressEntry {
-                achievement_id: 9,
+                achievement_id: 1_010_009,
                 step: 2,
                 values: vec![3],
             }],

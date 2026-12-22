@@ -9,7 +9,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::menu::MenuItem;
 use tauri::{AppHandle, Manager, Wry};
@@ -17,12 +17,15 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(20);
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// At most this often, a failed upload makes the app look for a newer version.
+const ERROR_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 pub struct UpdateState {
     /// A downloaded, signature-checked update waiting to be installed.
     ready: Mutex<Option<(Update, Vec<u8>)>>,
     checking: AtomicBool,
     menu_item: MenuItem<Wry>,
+    last_error_check: Mutex<Option<Instant>>,
 }
 
 impl UpdateState {
@@ -31,6 +34,7 @@ impl UpdateState {
             ready: Mutex::new(None),
             checking: AtomicBool::new(false),
             menu_item,
+            last_error_check: Mutex::new(None),
         }
     }
 
@@ -56,6 +60,26 @@ pub fn spawn(app: AppHandle) {
             tokio_sleep(CHECK_INTERVAL).await;
         }
     });
+}
+
+/// arkward.lol refused or failed an upload. That is often fixed in a newer version (the server
+/// moved on, or a bug was fixed), so look for one now instead of at the next regular check. A
+/// found update is offered in the window like any other.
+pub fn check_after_error(app: &AppHandle) {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    {
+        let state = app.state::<UpdateState>();
+        let mut last = state.last_error_check.lock().unwrap();
+        if last.is_some_and(|t| t.elapsed() < ERROR_CHECK_INTERVAL) {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
+    crate::log::line("upload failed: checking for a newer version");
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { check(&app).await });
 }
 
 /// Tray menu entry: installs a ready update, otherwise checks now.

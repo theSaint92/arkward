@@ -192,7 +192,8 @@
 
   {#if status?.update_ready}
     <p class="update">
-      Update to v{status.update_ready} is ready. It installs once the game is closed.
+      Update to v{status.update_ready} is ready.{#if cloud?.problem} It may fix the problem above.{/if} It installs
+      once the game is closed.
       <button class="link" onclick={() => act('update')}>Install now</button>
     </p>
   {/if}

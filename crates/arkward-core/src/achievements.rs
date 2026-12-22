@@ -13,6 +13,9 @@ use thiserror::Error;
 pub const COMPLETED_RECORD_LEN: usize = 14;
 /// The game sends completed steps in chunks of at most this many records.
 pub const COMPLETED_CHUNK_MAX: usize = 1000;
+/// Achievement ids are 7 or 8 digits (1010000 to 80000028 seen). Anything outside is another
+/// message that happens to fit the layout (seen: a 1-entry "progress" with id 2258698241).
+pub const ACHIEVEMENT_IDS: std::ops::RangeInclusive<u32> = 1_000_000..=99_999_999;
 /// Highest step number accepted. Real achievements go up to 6; leave headroom.
 pub const MAX_STEP: u8 = 10;
 /// Most counters seen on one progress entry is 6 (multi-requirement steps); leave headroom.
@@ -217,8 +220,8 @@ pub fn parse_completed_records(
     for (index, r) in chunks.iter().take(count).enumerate() {
         let bad = |reason| ParseError::BadRecord { index, reason };
         let achievement_id = u32::from_le_bytes(r[id_at..id_at + 4].try_into().unwrap());
-        if achievement_id == 0 {
-            return Err(bad("zero achievement id"));
+        if !ACHIEVEMENT_IDS.contains(&achievement_id) {
+            return Err(bad("achievement id out of range"));
         }
         if r[marker_at] != 1 {
             return Err(bad("marker byte is not 1"));
@@ -315,8 +318,8 @@ fn parse_progress_in(
                 }
             }
         }
-        if achievement_id == 0 {
-            return Err(bad("zero achievement id"));
+        if !ACHIEVEMENT_IDS.contains(&achievement_id) {
+            return Err(bad("achievement id out of range"));
         }
         if step == 0 || step > MAX_STEP {
             return Err(bad("step out of range"));
@@ -520,6 +523,25 @@ mod tests {
         let mut b = progress(&p, &[]);
         b.pop();
         assert_eq!(parse_progress(&b), Err(ParseError::LengthMismatch));
+    }
+
+    #[test]
+    fn rejects_ids_that_are_no_achievement() {
+        // Another 1-entry message fitted the progress layout once, with id 2258698241 and a
+        // counter of 0xA1000201; it must not count as a login.
+        let mut p = progress_list();
+        p.entries.truncate(1);
+        p.entries[0].achievement_id = 2_258_698_241;
+        assert!(matches!(
+            parse_progress(&progress(&p, &[])),
+            Err(ParseError::BadRecord { index: 0, .. })
+        ));
+        let mut s = steps();
+        s[0].achievement_id = 999_999;
+        assert!(matches!(
+            parse_completed_chunk(&completed_chunk(&s, &[])),
+            Err(ParseError::BadRecord { index: 0, .. })
+        ));
     }
 
     #[test]

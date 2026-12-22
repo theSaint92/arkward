@@ -19,6 +19,9 @@ notice it.
 with Discord and approve a code the app shows), and then nothing of a roster until you answer
 *Connect* when the app asks about it. Until then only that roster's newest login is kept on your PC.
 You can stop uploading a roster at any time, or stop and delete everything arkward.lol has about it.
+An upload holds the login's achievement messages, your characters' names, and the game's message
+about the character you logged in with and its roster's character list (name, class, levels). Those
+two are only stored, to tell your rosters on different servers apart; they're never shown.
 
 ## Download
 
