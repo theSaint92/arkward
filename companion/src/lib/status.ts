@@ -23,6 +23,12 @@ export interface RosterView {
   last_upload_ms: number | null;
   /** A login is held for it: waiting for a yes/no, or for the network. */
   waiting: boolean;
+  /** The roster's main character on arkward.lol, once an upload told us. */
+  main: string | null;
+  /** What the last upload changed on arkward.lol, in words. */
+  note: string | null;
+  /** arkward.lol knows this roster, so its page can be opened. */
+  on_site: boolean;
 }
 
 /** Mirrors `View` in src-tauri/src/cloud.rs. */
@@ -63,7 +69,7 @@ export async function onStatus(handler: (s: Status) => void): Promise<UnlistenFn
 }
 
 /** Opens a fixed page in the default browser: Npcap's download page or arkward.lol. */
-export async function openLink(link: 'npcap' | 'site'): Promise<void> {
+export async function openLink(link: 'npcap' | 'site' | `roster:${string}`): Promise<void> {
   if (isTauri()) await invoke('open_link', { link });
 }
 

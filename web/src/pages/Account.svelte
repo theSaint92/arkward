@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { deleteRoster, devices, logout, loginUrl, myRosters, removeDevice, type Device, type Me, type MyRoster } from '../lib/api';
+  import { deleteRoster, devices, removeCharacter, logout, loginUrl, myRosters, removeDevice, rosterPath, type Device, type Me, type MyRoster } from '../lib/api';
   import { n, when } from '../lib/format';
   import { go } from '../lib/router.svelte';
 
@@ -36,6 +36,20 @@
     deleting = null;
     typed = '';
     message = `${label(r)} was deleted from arkward.lol. If a PC still uploads this roster, it comes back at its next login.`;
+    await load();
+  }
+
+  /** Two clicks to remove a character: the first arms the button. */
+  let armed = $state<string | null>(null);
+  async function dropCharacter(r: MyRoster, name: string) {
+    const key = `${r.id}/${name}`;
+    if (armed !== key) {
+      armed = key;
+      return;
+    }
+    armed = null;
+    await removeCharacter(r.id, name);
+    message = `${name} was taken off ${label(r)}. If the game lists it again, it comes back.`;
     await load();
   }
 
@@ -76,8 +90,8 @@
     <ul class="rows">
       {#each rosters ?? [] as r (r.id)}
         <li>
-          <span><a href="/roster/{r.id}"><b>{label(r)}</b></a><small class="muted">{n(r.completed_steps)} completed steps · last upload {when(r.last_upload_at)}</small></span>
-          <a class="btn" href="/roster/{r.id}">Open</a>
+          <span><a href={rosterPath(r)}><b>{label(r)}</b></a><small class="muted">{n(r.completed_steps)} completed steps · last upload {when(r.last_upload_at)}</small></span>
+          <a class="btn" href={rosterPath(r)}>Open</a>
         </li>
       {/each}
     </ul>
@@ -94,9 +108,24 @@
       </p>
       <ul class="rows">
         {#each rosters ?? [] as r (r.id)}
-          <li>
-            <span><b>{label(r)}</b></span>
-            <button class="btn danger" onclick={() => { deleting = r; typed = ''; }}>Delete roster…</button>
+          <li class="stack">
+            <div class="row">
+              <span><b>{label(r)}</b></span>
+              <button class="btn danger" onclick={() => { deleting = r; typed = ''; }}>Delete roster…</button>
+            </div>
+            <p class="muted small">
+              Characters stay on a roster until you take them off here (a deleted or renamed one, say);
+              the first is the main. Click a name twice to take it off.
+            </p>
+            <ul class="chips">
+              {#each r.characters as c (c)}
+                <li>
+                  <button class={['chip', { armed: armed === `${r.id}/${c}` }]} onclick={() => dropCharacter(r, c)}>
+                    {c} <span aria-hidden="true">{armed === `${r.id}/${c}` ? 'remove?' : '×'}</span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
           </li>
         {/each}
       </ul>
@@ -123,6 +152,14 @@
   .rows li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
   .rows li:first-child { border-top: 0; }
   .rows span { flex: 1; display: grid; }
+  .rows li.stack { display: grid; gap: 8px; }
+  .chips { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+  .chips li { padding: 0; border: 0; }
+  .chip { border: 1px solid var(--edge); background: var(--card); border-radius: 999px; padding: 3px 10px; font-size: 13px; color: var(--soft); min-height: 30px; }
+  .chip span { color: var(--muted); margin-left: 4px; }
+  .chip:hover { border-color: var(--danger); }
+  .chip.armed { border-color: var(--danger); color: var(--danger); }
+  .chip.armed span { color: var(--danger); }
   .note { background: var(--card); border-left: 3px solid var(--gold); padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; }
   .danger { border-color: #4a2f2c; }
   .toggle { background: none; border: 0; padding: 0; text-align: left; font-weight: 600; color: var(--soft); min-height: 32px; }

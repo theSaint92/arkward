@@ -7,7 +7,8 @@
   import RankBadge from '../lib/RankBadge.svelte';
   import { gameDate, n, points, rank, target, tidy, when } from '../lib/format';
 
-  let { id }: { id: number } = $props();
+  /** The roster's number or one of its characters' names. */
+  let { id }: { id: string } = $props();
 
   let data = $state<Roster | null>(null);
   let cat = $state<Map<number, CatalogEntry> | null>(null);
@@ -34,7 +35,7 @@
       data = r;
       cat = c;
     },
-    (e) => (failed = e instanceof HttpError && e.status === 404 ? 'There is no roster with this number.' : String(e))
+    (e) => (failed = e instanceof HttpError && e.status === 404 ? 'There is no roster with this name or number.' : String(e))
   );
 
   type Status = 'complete' | 'progress' | 'none';

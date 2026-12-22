@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { loginUrl, myRosters, type Me, type MyRoster } from '../lib/api';
+  import { loginUrl, myRosters, rosterPath, type Me, type MyRoster } from '../lib/api';
   import { n, when } from '../lib/format';
 
   let { user }: { user: Me | null | undefined } = $props();
@@ -36,7 +36,7 @@
     {:else}
       <div class="grid">
         {#each rosters as r (r.id)}
-          <a class="card roster" href="/roster/{r.id}">
+          <a class="card roster" href={rosterPath(r)}>
             <b>{r.characters.slice(0, 3).join(', ') || `Roster ${r.id}`}{r.characters.length > 3 ? ` +${r.characters.length - 3}` : ''}</b>
             <span class="muted small">{n(r.completed_steps)} completed steps · updated {when(r.last_upload_at)}</span>
           </a>

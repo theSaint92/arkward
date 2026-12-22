@@ -135,16 +135,53 @@ pub async fn upload(
             names.push(c);
         }
     }
-    if !body.characters.is_empty() {
-        // The character-select list is the whole roster: characters no longer on it were
-        // deleted or renamed.
-        let keep: Vec<&str> = names.iter().map(|(_, n)| n.as_str()).collect();
-        sqlx::query("DELETE FROM roster_character WHERE roster_id = $1 AND NOT (name = ANY($2))")
+    // Lists only add characters: some lists the game sends hold only part of the roster, so a
+    // name missing from one says nothing. The owner removes characters on the website.
+    let known: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT name FROM roster_character WHERE roster_id = $1")
             .bind(roster.id)
-            .bind(&keep)
-            .execute(&mut *tx)
+            .fetch_all(&mut *tx)
             .await?;
+    let mut added: Vec<&str> = Vec::new();
+    for (_, n) in &names {
+        if !known.contains(n) && !added.contains(&n.as_str()) {
+            added.push(n);
+        }
     }
+    // The main: first of the longest character-select list seen (highest item level first).
+    let list: Vec<&str> = body
+        .characters
+        .iter()
+        .map(|n| n.trim())
+        .filter(|n| !n.is_empty())
+        .take(MAX_CHARACTERS)
+        .collect();
+    if let Some(first) = list.first() {
+        sqlx::query(
+            "UPDATE roster SET main_character = $2, list_len = $3 WHERE id = $1 AND list_len <= $3",
+        )
+        .bind(roster.id)
+        .bind(clean(first))
+        .bind(list.len() as i16)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let main: Option<String> =
+        sqlx::query_scalar("SELECT main_character FROM roster WHERE id = $1")
+            .bind(roster.id)
+            .fetch_one(&mut *tx)
+            .await?;
+    // What the app shows the player about this upload.
+    let info = json!({
+        "id": roster.id,
+        "created": roster.created,
+        "main": main.as_deref().or(names.first().map(|(_, n)| n.as_str())),
+        "added": added,
+    });
+    let reply = |mut v: Value| {
+        v["roster"] = info.clone();
+        Json(v)
+    };
     for (region, name) in &names {
         sqlx::query(
             "INSERT INTO roster_character (roster_id, region, name) VALUES ($1, $2, $3)
@@ -172,7 +209,7 @@ pub async fn upload(
         store_raw(&app, &mut tx, roster.id, upload_id, &payloads, None).await?;
         tx.commit().await?;
         tracing::warn!(roster = roster.id, "upload could not be decoded; raw kept");
-        return Ok(Json(json!({ "outcome": "undecodable" })));
+        return Ok(reply(json!({ "outcome": "undecodable" })));
     };
 
     let state = load_state(&mut tx, roster.id).await?;
@@ -194,7 +231,7 @@ pub async fn upload(
     if ops.is_empty() {
         seen(&mut tx, roster.id, login_at).await?;
         tx.commit().await?;
-        return Ok(Json(json!({ "outcome": "unchanged" })));
+        return Ok(reply(json!({ "outcome": "unchanged" })));
     }
     if is_late(&mut tx, &roster, login_at).await? {
         let upload_id = insert_upload(&mut tx, roster.id, &meta, "late", None).await?;
@@ -209,7 +246,7 @@ pub async fn upload(
         .await?;
         seen(&mut tx, roster.id, login_at).await?;
         tx.commit().await?;
-        return Ok(Json(json!({ "outcome": "late" })));
+        return Ok(reply(json!({ "outcome": "late" })));
     }
 
     let mut next = state.clone();
@@ -242,7 +279,7 @@ pub async fn upload(
     .await?;
     tx.commit().await?;
     tracing::info!(roster = roster.id, seq, ops = ops.len(), "new diff");
-    Ok(Json(
+    Ok(reply(
         json!({ "outcome": "new_diff", "seq": seq, "ops": ops.len() }),
     ))
 }
@@ -275,6 +312,8 @@ struct Roster {
     id: i64,
     head_seq: Option<i32>,
     head_hash: Option<Vec<u8>>,
+    /// Made by this upload: the app tells the player a new roster was registered.
+    created: bool,
 }
 
 struct Meta<'a> {
@@ -317,6 +356,7 @@ async fn roster_for(
                 id,
                 head_seq,
                 head_hash,
+                created: false,
             })
         }
         None => {
@@ -338,6 +378,7 @@ async fn roster_for(
                 id,
                 head_seq: None,
                 head_hash: None,
+                created: true,
             })
         }
     }

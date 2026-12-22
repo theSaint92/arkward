@@ -82,9 +82,26 @@ fn utc(col: &str) -> String {
     TIME.replace("%s", col)
 }
 
-/// `GET /api/rosters/{id}`: a roster's public page: its characters, when it was last updated,
-/// and its current state (completed steps with dates, counters of steps in progress).
-pub async fn roster(State(app): State<App>, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+/// `GET /api/rosters/{key}`: a roster's public page: its characters, when it was last updated,
+/// and its current state (completed steps with dates, counters of steps in progress). The key is
+/// the roster's number or any of its characters' names (any case); a name seen on more than one
+/// roster (another region, a character moved) means the roster it was last seen on.
+pub async fn roster(State(app): State<App>, Path(key): Path<String>) -> ApiResult<Json<Value>> {
+    let id = match key.parse::<i64>() {
+        Ok(id) => id,
+        Err(_) => {
+            let found: Option<(i64,)> = sqlx::query_as(
+                "SELECT roster_id FROM roster_character WHERE lower(name) = lower($1)
+                 ORDER BY last_seen_at DESC LIMIT 1",
+            )
+            .bind(&key)
+            .fetch_optional(&app.db)
+            .await?;
+            found
+                .ok_or(ApiError(StatusCode::NOT_FOUND, "no such roster"))?
+                .0
+        }
+    };
     let head: Option<(Option<String>,)> = sqlx::query_as(&format!(
         "SELECT (SELECT {} FROM diff d WHERE d.roster_id = r.id AND d.seq = r.head_seq)
          FROM roster r WHERE r.id = $1",
@@ -97,7 +114,10 @@ pub async fn roster(State(app): State<App>, Path(id): Path<i64>) -> ApiResult<Js
         return Err(ApiError(StatusCode::NOT_FOUND, "no such roster"));
     };
     let characters: Vec<(String,)> = sqlx::query_as(
-        "SELECT name FROM roster_character WHERE roster_id = $1 GROUP BY name ORDER BY max(last_seen_at) DESC, name",
+        // The main first, then the most recently seen.
+        "SELECT c.name FROM roster_character c JOIN roster r ON r.id = c.roster_id
+         WHERE c.roster_id = $1 GROUP BY c.name, r.main_character
+         ORDER BY (c.name = r.main_character) IS TRUE DESC, max(c.last_seen_at) DESC, c.name",
     )
     .bind(id)
     .fetch_all(&app.db)
@@ -129,7 +149,8 @@ pub async fn roster(State(app): State<App>, Path(id): Path<i64>) -> ApiResult<Js
 pub async fn my_rosters(State(app): State<App>, account: Account) -> ApiResult<Json<Value>> {
     let rows: Vec<(i64, Vec<String>, i64, Option<String>)> = sqlx::query_as(&format!(
         "SELECT r.id,
-                COALESCE((SELECT array_agg(DISTINCT c.name) FROM roster_character c WHERE c.roster_id = r.id), '{{}}'),
+                COALESCE((SELECT array_agg(x.name ORDER BY (x.name = r.main_character) IS TRUE DESC, x.name)
+                          FROM (SELECT DISTINCT c.name FROM roster_character c WHERE c.roster_id = r.id) x), '{{}}'),
                 (SELECT count(*) FROM roster_step s WHERE s.roster_id = r.id),
                 (SELECT {} FROM upload u WHERE u.roster_id = r.id)
          FROM roster r WHERE r.account_id = $1 ORDER BY r.id",
@@ -145,6 +166,44 @@ pub async fn my_rosters(State(app): State<App>, account: Account) -> ApiResult<J
         })
         .collect();
     Ok(Json(json!({ "rosters": list })))
+}
+
+#[derive(Deserialize)]
+pub struct RemoveCharacter {
+    name: String,
+}
+
+/// `POST /api/me/rosters/{id}/characters/remove`: the owner takes a character off a roster (a
+/// deleted or renamed one: uploads only ever add characters). It comes back if the game lists
+/// it again.
+pub async fn remove_character(
+    State(app): State<App>,
+    account: Account,
+    Path(id): Path<i64>,
+    Json(body): Json<RemoveCharacter>,
+) -> ApiResult<StatusCode> {
+    let done = sqlx::query(
+        "DELETE FROM roster_character c USING roster r
+         WHERE c.roster_id = r.id AND r.id = $1 AND r.account_id = $2 AND c.name = $3",
+    )
+    .bind(id)
+    .bind(account.id)
+    .bind(&body.name)
+    .execute(&app.db)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "no such character on your rosters",
+        ));
+    }
+    sqlx::query("UPDATE roster SET main_character = NULL, list_len = 0 WHERE id = $1 AND main_character = $2")
+        .bind(id)
+        .bind(&body.name)
+        .execute(&app.db)
+        .await?;
+    tracing::info!(roster = id, "character removed by the owner on the website");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

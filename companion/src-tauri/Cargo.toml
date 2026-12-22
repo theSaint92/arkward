@@ -3,7 +3,7 @@ name = "arkward-companion"
 description = "Arkward Companion: syncs Lost Ark achievements from LOA Logs' nineveh to arkward.lol"
 # The app version: the only place it is set. Tauri, the installer, the updater and the release
 # workflow all read it from here.
-version = "0.1.9"
+version = "0.1.10"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -19,6 +19,10 @@ tauri-build = { version = "2", features = [] }
 arkward-core = { path = "../../crates/arkward-core" }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2"
+# "Start with Windows": a per-user Run entry (the app needs no admin rights), started with --autostart.
+tauri-plugin-autostart = "2"
+# Windows notifications: "new roster registered", "character added".
+tauri-plugin-notification = "2"
 # native-tls = Windows' own TLS (schannel): no bundled crypto library to compile. zip is only for
 # macOS/Linux update archives.
 tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy"] }

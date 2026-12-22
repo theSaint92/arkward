@@ -51,6 +51,14 @@ struct Roster {
     character: Option<String>,
     first_seen_ms: u64,
     last_upload_ms: Option<u64>,
+    /// The roster's number on arkward.lol and its main character, from the last upload's answer.
+    #[serde(default)]
+    site_id: Option<i64>,
+    #[serde(default)]
+    main: Option<String>,
+    /// What the last upload changed, in words ("Registered as a new roster…"), when it did.
+    #[serde(default)]
+    note: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -59,6 +67,99 @@ struct Saved {
     account: Option<String>,
     /// Key: the roster's owner number, as text.
     rosters: BTreeMap<String, Roster>,
+    /// "Start with Windows" was set up on the first run (after that, it's the player's choice).
+    #[serde(default)]
+    autostart_set: bool,
+}
+
+/// What arkward.lol answered about the roster an upload went to.
+struct Told {
+    id: i64,
+    created: bool,
+    main: Option<String>,
+    added: Vec<String>,
+}
+
+impl Told {
+    fn read(v: &serde_json::Value) -> Option<Told> {
+        Some(Told {
+            id: v["id"].as_i64()?,
+            created: v["created"].as_bool().unwrap_or(false),
+            main: v["main"].as_str().map(String::from),
+            added: v["added"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|n| n.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+    }
+
+    /// A title and a sentence for the player, when the upload changed something they should know.
+    fn message(&self) -> Option<(String, String)> {
+        let whose = self
+            .main
+            .as_deref()
+            .map_or("The roster".to_string(), |m| format!("{m}'s roster"));
+        let names = |list: &[String]| match list {
+            [one] => one.clone(),
+            [rest @ .., last] if rest.len() < 4 => format!("{} and {last}", rest.join(", ")),
+            _ => format!("{} characters", list.len()),
+        };
+        if self.created {
+            let with = match self.added.as_slice() {
+                [] => String::new(),
+                list => format!(" with {}", names(list)),
+            };
+            Some((
+                "New roster on arkward.lol".into(),
+                format!("{whose} was registered as a new roster{with}."),
+            ))
+        } else if !self.added.is_empty() {
+            let verb = if self.added.len() == 1 { "was" } else { "were" };
+            Some((
+                "Roster updated on arkward.lol".into(),
+                format!("{} {verb} added to {whose}.", names(&self.added)),
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+/// Where a roster's page is on arkward.lol: by its main character, else by its number.
+pub fn roster_url(app: &AppHandle, key: &str) -> Option<String> {
+    let c = cloud(app);
+    let saved = c.saved.lock().unwrap();
+    let r = saved.rosters.get(key)?;
+    let id = r.site_id?;
+    let path = r.main.as_deref().map_or(id.to_string(), encode_path);
+    Some(format!("{}/roster/{path}", base_url()))
+}
+
+/// Percent-encodes a character name for a URL path (names may hold non-ASCII letters).
+fn encode_path(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Sets "Start with Windows" on once, at the first run; later runs leave the player's choice.
+pub fn first_run_autostart(app: &AppHandle) {
+    let c = cloud(app);
+    let mut saved = c.saved.lock().unwrap();
+    if !saved.autostart_set {
+        crate::set_autostart(app, true);
+        saved.autostart_set = true;
+        c.save(&saved);
+    }
 }
 
 /// The newest login of a roster, waiting to be uploaded (`held/<owner>.json`).
@@ -96,6 +197,12 @@ pub struct RosterView {
     pub last_upload_ms: Option<u64>,
     /// A login is held for it (waiting for consent, or for the network).
     pub waiting: bool,
+    /// The roster's main character on arkward.lol, once an upload told us.
+    pub main: Option<String>,
+    /// What the last upload changed on arkward.lol, in words.
+    pub note: Option<String>,
+    /// arkward.lol knows this roster, so its page can be opened.
+    pub on_site: bool,
 }
 
 pub struct Cloud {
@@ -191,6 +298,9 @@ impl Cloud {
                 choice: r.choice,
                 last_upload_ms: r.last_upload_ms,
                 waiting: self.has_held(k),
+                main: r.main.clone(),
+                note: r.note.clone(),
+                on_site: r.site_id.is_some(),
             })
             .collect();
         let paired = token().is_some();
@@ -232,6 +342,9 @@ pub fn login(app: &AppHandle, snap: &LoginSnapshot) {
             character: None,
             first_seen_ms: now_ms(),
             last_upload_ms: None,
+            site_id: None,
+            main: None,
+            note: None,
         });
         r.completed_steps = snap.completed.len();
         if snap.character.is_some() {
@@ -319,11 +432,21 @@ async fn flush_now(app: &AppHandle) -> Result<(), String> {
         let body: serde_json::Value = res.json().await.unwrap_or_default();
         match status.as_u16() {
             200 => {
-                log::line(&format!("uploaded: {body}"));
+                log::line(&format!("uploaded: {}", body["outcome"]));
                 c.drop_held(&key);
+                let told = Told::read(&body["roster"]);
                 let mut saved = c.saved.lock().unwrap();
                 if let Some(r) = saved.rosters.get_mut(&key) {
                     r.last_upload_ms = Some(now_ms());
+                    if let Some(t) = &told {
+                        r.site_id = Some(t.id);
+                        r.main = t.main.clone().or(r.main.take());
+                        if let Some((title, text)) = t.message() {
+                            log::line(&format!("arkward.lol: {text}"));
+                            r.note = Some(text.clone());
+                            crate::notify(app, &title, &text);
+                        }
+                    }
                 }
                 c.save(&saved);
                 c.set_problem(None);
@@ -513,5 +636,41 @@ pub fn decide(app: &AppHandle, key: &str, action: &str) {
         flush(app);
     } else {
         c.drop_held(key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Told;
+    use serde_json::json;
+
+    fn msg(v: serde_json::Value) -> Option<String> {
+        Told::read(&v)
+            .and_then(|t| t.message())
+            .map(|(_, text)| text)
+    }
+
+    #[test]
+    fn tells_what_an_upload_changed() {
+        assert_eq!(
+            msg(json!({ "id": 4, "created": true, "main": "Alpha", "added": ["Alpha"] }))
+                .as_deref(),
+            Some("Alpha's roster was registered as a new roster with Alpha.")
+        );
+        let many: Vec<String> = (0..15).map(|i| format!("C{i}")).collect();
+        assert_eq!(
+            msg(json!({ "id": 4, "created": true, "main": "C0", "added": many })).as_deref(),
+            Some("C0's roster was registered as a new roster with 15 characters.")
+        );
+        assert_eq!(
+            msg(json!({ "id": 4, "created": false, "main": "Alpha", "added": ["Beta", "Gamma"] }))
+                .as_deref(),
+            Some("Beta and Gamma were added to Alpha's roster.")
+        );
+        assert_eq!(
+            msg(json!({ "id": 4, "created": false, "main": "Alpha", "added": [] })),
+            None
+        );
+        assert_eq!(msg(json!({ "outcome": "late" })), None);
     }
 }

@@ -9,7 +9,15 @@
   let user = $state<Me | null | undefined>(undefined);
   me().then((m) => (user = m), () => (user = null));
 
-  const rosterId = $derived(Number(route.path.match(/^\/roster\/(\d+)\/?$/)?.[1] ?? NaN));
+  /** /roster/<number or character name> */
+  const rosterKey = $derived.by(() => {
+    const m = route.path.match(/^\/roster\/([^/]+)\/?$/)?.[1];
+    try {
+      return m ? decodeURIComponent(m) : undefined;
+    } catch {
+      return undefined;
+    }
+  });
 </script>
 
 <header>
@@ -30,8 +38,8 @@
 <main class="wrap">
   {#if route.path === '/'}
     <Home {user} />
-  {:else if !Number.isNaN(rosterId)}
-    {#key rosterId}<RosterPage id={rosterId} />{/key}
+  {:else if rosterKey}
+    {#key rosterKey}<RosterPage id={rosterKey} />{/key}
   {:else if route.path === '/account'}
     <Account {user} />
   {:else if route.path === '/pair'}

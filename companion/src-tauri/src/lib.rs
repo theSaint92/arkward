@@ -19,7 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl,
@@ -222,8 +222,15 @@ pub(crate) fn game_active(app: &AppHandle) -> bool {
 
 /// Opens one of a fixed set of addresses in the default browser. The window names the link; it
 /// can't pass an address, so nothing in the page can open arbitrary URLs.
+/// `roster:<key>` opens that roster's page; the address comes from what arkward.lol answered.
 #[tauri::command]
-fn open_link(link: &str) {
+fn open_link(app: AppHandle, link: &str) {
+    if let Some(key) = link.strip_prefix("roster:") {
+        if let Some(url) = cloud::roster_url(&app, key) {
+            open_url(&url);
+        }
+        return;
+    }
     let url = match link {
         "npcap" => "https://npcap.com/#download",
         "site" => "https://arkward.lol",
@@ -231,6 +238,39 @@ fn open_link(link: &str) {
     };
     open_url(url);
 }
+
+/// A Windows notification. Best effort: if notifications are off, the app's window still says it.
+pub(crate) fn notify(app: &AppHandle, title: &str, body: &str) {
+    use tauri_plugin_notification::NotificationExt;
+    if let Err(e) = app.notification().builder().title(title).body(body).show() {
+        log::line(&format!("couldn't show a notification: {e}"));
+    }
+}
+
+/// Turns "Start with Windows" on or off, and ticks the tray menu item to match.
+pub(crate) fn set_autostart(app: &AppHandle, on: bool) {
+    use tauri_plugin_autostart::ManagerExt;
+    let manager = app.autolaunch();
+    let result = if on {
+        manager.enable()
+    } else {
+        manager.disable()
+    };
+    if let Err(e) = result {
+        log::line(&format!("couldn't change Start with Windows: {e}"));
+    }
+    let now = manager.is_enabled().unwrap_or(false);
+    log::line(&format!(
+        "start with Windows: {}",
+        if now { "on" } else { "off" }
+    ));
+    if let Some(item) = app.try_state::<AutostartItem>() {
+        let _ = item.0.set_checked(now);
+    }
+}
+
+/// The tray's "Start with Windows" item.
+struct AutostartItem(CheckMenuItem<tauri::Wry>);
 
 /// Opens a folder in File Explorer.
 pub(crate) fn open_in_explorer(target: impl AsRef<std::ffi::OsStr>) {
@@ -420,6 +460,11 @@ pub fn run() {
             let _ = open_panel(app, None);
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--autostart"]),
+        ))
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             if let Some(dir) = log::dir(app.handle()) {
                 log::init(&dir);
@@ -433,10 +478,25 @@ pub fn run() {
             let status = MenuItem::with_id(app, "status", &initial.label, false, None::<&str>)?;
             let update = MenuItem::with_id(app, "update", "Check for updates", true, None::<&str>)?;
             let open = MenuItem::with_id(app, "open", "Open Arkward", true, None::<&str>)?;
+            let autostart = {
+                use tauri_plugin_autostart::ManagerExt;
+                let on = app.autolaunch().is_enabled().unwrap_or(false);
+                CheckMenuItem::with_id(
+                    app,
+                    "autostart",
+                    "Start with Windows",
+                    true,
+                    on,
+                    None::<&str>,
+                )?
+            };
             let quit =
                 MenuItem::with_id(app, "quit", "Quit Arkward Companion", true, None::<&str>)?;
             let separator = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&status, &separator, &open, &update, &quit])?;
+            let menu = Menu::with_items(
+                app,
+                &[&status, &separator, &open, &autostart, &update, &quit],
+            )?;
 
             let icon = app.default_window_icon().ok_or("missing app icon")?;
             let icon_connected =
@@ -451,6 +511,11 @@ pub fn run() {
                         let _ = open_panel(app, None);
                     }
                     "update" => updater::menu_clicked(app),
+                    "autostart" => {
+                        use tauri_plugin_autostart::ManagerExt;
+                        let on = app.autolaunch().is_enabled().unwrap_or(false);
+                        set_autostart(app, !on);
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -476,6 +541,10 @@ pub fn run() {
             app.manage(updater::UpdateState::new(update));
             let data = app.path().app_data_dir()?;
             app.manage(cloud::Cloud::new(data));
+            app.manage(AutostartItem(autostart));
+            // Like LOA Logs' "Start with Windows", so it's running whenever the game is; on by
+            // default, once. The tray menu turns it off for good.
+            cloud::first_run_autostart(app.handle());
             cloud::spawn_retry(app.handle().clone());
             updater::spawn(app.handle().clone());
             let handle = app.handle().clone();

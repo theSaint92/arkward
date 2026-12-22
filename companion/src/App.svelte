@@ -33,7 +33,8 @@
   const skipped = $derived(cloud?.rosters.filter((r) => r.choice === 'declined') ?? []);
 
   function rosterName(r: RosterView): string {
-    return r.character ?? `${fmt.format(r.completed_steps)} steps`;
+    const who = r.main ?? r.character;
+    return who ? `${who}'s roster` : `${fmt.format(r.completed_steps)} steps`;
   }
 
   function uploadLine(r: RosterView): string {
@@ -126,7 +127,7 @@
   {#if cloud}
     {#if cloud.ask}
       <section class="card ask">
-        <h2>New roster: {rosterName(cloud.ask)} detected</h2>
+        <h2>New roster detected: {rosterName(cloud.ask)}</h2>
         <p>Should its data be uploaded to arkward.lol? Nothing of it is sent until you say yes.</p>
         <div class="row">
           <button class="gold" onclick={() => roster('connect', cloud.ask!.key)}>Upload</button>
@@ -151,7 +152,14 @@
       {#if uploading.length}
         <ul class="rosters">
           {#each uploading as r (r.key)}
-            <li><span><b>{rosterName(r)}</b><small>{uploadLine(r)}</small></span></li>
+            <li>
+              <span>
+                <b>{rosterName(r)}</b>
+                <small>{uploadLine(r)}</small>
+                {#if r.note}<small class="note">{r.note}</small>{/if}
+              </span>
+              {#if r.on_site}<button class="quiet small-btn" onclick={() => openLink(`roster:${r.key}`)}>Open</button>{/if}
+            </li>
           {/each}
         </ul>
       {/if}
@@ -254,6 +262,7 @@
   .rosters li { display: flex; align-items: center; gap: 6px; background: var(--card); border-radius: 6px; padding: 8px 10px; }
   .rosters span { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 13px; }
   .rosters small { color: var(--muted); font-size: 12px; }
+  .rosters small.note { color: var(--ok); }
   .small-btn { padding: 5px 9px; font-size: 12px; }
   .link { border: 0; background: none; color: var(--gold-text); text-decoration: underline; padding: 0; font-size: 12px; }
   .more { position: relative; }

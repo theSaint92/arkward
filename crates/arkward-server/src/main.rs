@@ -114,9 +114,13 @@ fn router(app: App) -> Router {
         .route("/api/devices", get(pair::devices))
         .route("/api/devices/{id}", delete(pair::remove_device))
         .route("/api/catalog", get(site::catalog))
-        .route("/api/rosters/{id}", get(site::roster))
+        .route("/api/rosters/{key}", get(site::roster))
         .route("/api/me/rosters", get(site::my_rosters))
         .route("/api/me/rosters/{id}/delete", post(site::delete_roster))
+        .route(
+            "/api/me/rosters/{id}/characters/remove",
+            post(site::remove_character),
+        )
         .route("/api/upload", post(upload::upload))
         .route("/api/device/unpair", post(upload::unpair))
         .route("/api/{*rest}", axum::routing::any(api_not_found))

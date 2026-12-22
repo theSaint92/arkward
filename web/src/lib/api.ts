@@ -94,8 +94,15 @@ export function catalog(): Promise<Map<number, CatalogEntry>> {
   return catalogCache;
 }
 
-export const roster = (id: number) => call<Roster>('GET', `/api/rosters/${id}`);
+/** A roster by its number or any of its characters' names. */
+export const roster = (key: string) => call<Roster>('GET', `/api/rosters/${encodeURIComponent(key)}`);
+/** The roster's address: one of its characters (any of them opens it), else its number. */
+export const rosterPath = (r: { id: number; characters: string[] }) =>
+  `/roster/${encodeURIComponent(r.characters[0] ?? String(r.id))}`;
 export const myRosters = () => call<{ rosters: MyRoster[] }>('GET', '/api/me/rosters').then((r) => r.rosters);
+/** Takes a character off one of the player's rosters (uploads only ever add characters). */
+export const removeCharacter = (id: number, name: string) =>
+  call<void>('POST', `/api/me/rosters/${id}/characters/remove`, { name });
 export const deleteRoster = (id: number) => call<void>('POST', `/api/me/rosters/${id}/delete`, { confirm: id });
 export const devices = () => call<{ devices: Device[] }>('GET', '/api/devices').then((r) => r.devices);
 export const removeDevice = (id: number) => call<void>('DELETE', `/api/devices/${id}`);

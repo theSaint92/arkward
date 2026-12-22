@@ -63,6 +63,19 @@ async fn post(app: &App, token: &str, body: Value) -> (StatusCode, Value) {
     )
 }
 
+async fn get(app: &App, path: &str) -> (StatusCode, Value) {
+    let req = Request::get(path).body(Body::empty()).unwrap();
+    let res = crate::router(app.clone()).oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 24)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
 fn body(snap: &LoginSnapshot, login_at_ms: i64) -> Value {
     json!({
         "app_version": "test",
@@ -127,6 +140,10 @@ async fn e2e_upload_two_real_logins() {
     eprintln!("first: {s} {r}");
     assert_eq!(r["outcome"], "new_diff");
     assert_eq!(r["seq"], 0);
+    // The app is told a roster was registered, with whom.
+    assert_eq!(r["roster"]["created"], true);
+    assert_eq!(r["roster"]["main"], "Tester");
+    assert_eq!(r["roster"]["added"], json!(["Tester", "Second"]));
     let want = Observed::from_snapshot(&older);
     assert_eq!(
         count(&db, "SELECT count(*) FROM roster_step").await,
@@ -134,8 +151,18 @@ async fn e2e_upload_two_real_logins() {
     );
 
     // Same login again: unchanged, nothing new stored.
-    let (_, r) = post(&app, token, body(&older, 1_765_000_100_000)).await;
+    // A shorter list (the game sends partial ones) adds a character and removes nobody; the
+    // main stays the first of the longest list.
+    let mut partial = body(&older, 1_765_000_100_000);
+    partial["characters"] = json!(["Third"]);
+    partial["character"] = json!({ "region": "EUC", "name": "Third" });
+    let (_, r) = post(&app, token, partial).await;
     assert_eq!(r["outcome"], "unchanged");
+    assert_eq!(r["roster"]["created"], false);
+    assert_eq!(r["roster"]["main"], "Tester");
+    assert_eq!(r["roster"]["added"], json!(["Third"]));
+    let (_, r) = get(&app, "/api/rosters/Second").await;
+    assert_eq!(r["characters"], json!(["Tester", "Third", "Second"]));
     assert_eq!(count(&db, "SELECT count(*) FROM upload").await, 1);
 
     // Second, newer login: diff #1 with only the changes.
@@ -167,6 +194,18 @@ async fn e2e_upload_two_real_logins() {
     let (_, r) = post(&app, token, body(&older, 1_765_500_000_000)).await;
     assert_eq!(r["outcome"], "late");
     assert_eq!(count(&db, "SELECT count(*) FROM diff").await, 2);
+
+    // The roster page opens by number and by any of its characters' names, in any case.
+    let id: i64 = sqlx::query_scalar("SELECT id FROM roster")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    for key in [id.to_string(), "Tester".into(), "second".into()] {
+        let (s, r) = get(&app, &format!("/api/rosters/{key}")).await;
+        assert_eq!((s, r["id"].as_i64()), (StatusCode::OK, Some(id)), "{key}");
+    }
+    let (s, _) = get(&app, "/api/rosters/Nobody").await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
 
     // A different account can't upload to this roster.
     let other: i64 = sqlx::query_scalar(
