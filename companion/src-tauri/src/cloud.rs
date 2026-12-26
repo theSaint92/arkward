@@ -125,10 +125,16 @@ fn roster_key_for(
     if let Some((k, _)) = mine.iter().find(|(_, r)| r.characters.is_empty()) {
         return Some((*k).clone());
     }
-    if snap.character.is_none() && snap.roster_characters.is_empty() {
+    if snap.roster_characters.is_empty() {
+        // No character list (a character swap sends none): go by achievements. A roster's
+        // completed steps only grow, so its login has at least as many. A character it doesn't
+        // know yet (made since its last list) only joins a roster about its size: a new roster's
+        // first login is far smaller than any other roster of the account.
+        let n = snap.completed.len();
+        let close = snap.character.is_some();
         return mine
             .iter()
-            .filter(|(_, r)| r.completed_steps <= snap.completed.len())
+            .filter(|(_, r)| r.completed_steps <= n && (!close || r.completed_steps * 10 >= n * 9))
             .max_by_key(|(_, r)| r.completed_steps)
             .map(|(k, _)| (*k).clone());
     }
@@ -794,6 +800,11 @@ mod tests {
         );
         // A character no roster has: a new roster, with its own consent.
         assert_eq!(key(&snap(Some("Fresh"), &[], 1)), None);
+        // One made since the roster's last character list: by achievements, its roster.
+        assert_eq!(key(&snap(Some("Fresh"), &[], 3010)).as_deref(), Some("7"));
+        assert_eq!(key(&snap(Some("Fresh"), &[], 310)).as_deref(), Some("7-2"));
+        // Not near any roster's size: a new roster.
+        assert_eq!(key(&snap(Some("Fresh"), &[], 1500)), None);
         assert_eq!(new_roster_key(&rosters, "7"), "7-3");
         assert_eq!(new_roster_key(&rosters, "9"), "9");
         // No names: the biggest roster whose steps the login still has.
